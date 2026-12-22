@@ -122,6 +122,8 @@ python -c 'from acme_scores import add; print(add(19, 23))'
 | [Python 提供 I/O](docs/IO.md) | 如何实现 EventLoop 适配器，何时使用原生 attach |
 | [Scoop 驱动 asyncio](docs/SCOOP-HOST.md) | 谁执行 Python 的 Task，如何接入定时器和任意 socket |
 | [Scoop 侧缺口](docs/GAPS.md) | 哪些需要上游配合、影响哪条路径、如何验证 |
+| [主机名连接的默认实现](docs/TCP-CONNECT.md) | 外部 EventLoop 如何复用双栈竞速、截止时间和连接清理 |
+| [原生循环等待 fd 可读](docs/WAIT-READABLE.md) | 如何安全借用 Python selector 的 fd，如何将等待与定时器组合 |
 | [实施与验收](docs/PLAN.md) | 已有证据、先验证的风险、交付顺序和验收场景 |
 
 首批目标为 macOS 和 Linux GNU 的 arm64 与 x86-64，Python 3.11 起。Python 端依赖标准库的 `ctypes` 和 `asyncio`。构建工具只在构建机上安装。

@@ -23,14 +23,14 @@
 
 - **影响**　[Python 提供 I/O](IO.md) 的 `connectTcp(host, port, options)`。按 IP 地址连接、单独 DNS、定时器和 Python 挂起回调不受影响。
 - **依据**　`scoop.asyncio/platform/desktop/event_loop.scoop` 要求实现两个连接重载。`scoop.asyncio/src/tcp_connect_host.scoop` 的 `connectTcpHostOnLoop` 和竞速逻辑依赖内部 `LoopOwner` 及其邮箱。`tcp_connect_options.scoop` 的聚合失败和超时异常、`tcp_connect_trace.scoop` 的 `TcpConnectEvent` 使用内部构造器。外部 Cone 即使自行编写连接算法也无法按当前接口构造全部结果。
-- **建议归属**　`scoop.asyncio`。将现有算法整理成 `EventLoop` 的默认方法或库内实现的公开辅助函数。用接口的按地址连接、解析、定时器和执行器恢复完成竞速。保留内部事件和异常的构造权，原生与外部实现复用同一份策略。无需公开 `LoopOwner`。
+- **[设计提案](TCP-CONNECT.md)**　将主机名重载改为 `EventLoop` 默认方法。库内算法调用 `resolve`、`connectTcp(address)` 和 `sleep`，通过已有 continuation 恢复。保留内部事件和异常的构造权，原生与外部实现复用同一份策略。无需公开 `LoopOwner`。
 - **验证**　让一个外部 Cone 的适配器与原生循环跑同一组双栈竞速测试。覆盖解析延迟、并行上限、阶段超时、跟踪事件、全部失败、获胜后关闭其余连接以及取消期间返回的连接。
 
 ### 2. 原生循环缺少对外部 fd 的可取消等待
 
 - **影响**　[Scoop 驱动 asyncio](SCOOP-HOST.md) 且要求同一线程、同一个系统等待点处理 Python 自有 socket、管道或 selector 的场景。只推进就绪工作、定时器和显式 Scoop I/O 代理可以先做。
 - **依据**　`scoop.asyncio/src/loop/host/host.scoop` 中 `EventLoopHost.watch` 的实现者是外部宿主，监听对象是 Scoop 发出的通知。方向相反。`AsyncTcpStream` 等面向已由 Scoop 管理的操作，不能注册 Python 已经拥有的任意 fd。已检查的桌面公开接口里没有对应的注册与撤销方法。
-- **建议归属**　优先在 `scoop.asyncio` 桌面原生循环验证单次、可取消的 `waitReadable(fd)`。Python 自己维护 kqueue 或 epoll，Scoop 只等它的聚合描述符可读。等待期借用，不消费或关闭。取消或完成返回后，后端不再访问该 fd。先验证目标后端，尤其是 Linux 的 io_uring。无需先改通用 `EventLoop`，也不必要求 `scoop.platform` 提供新的资源类型。
+- **[设计提案](WAIT-READABLE.md)**　在 `scoop.asyncio.host` 提供 macOS 和 Linux 的 `PlatformEventLoop.waitReadable(fd)` 扩展。Python 自己维护 kqueue 或 epoll，Scoop 只等它的聚合描述符可读。等待期借用，不消费或关闭。取消或完成返回后，后端不再访问该 fd。先在 Dispatch 和 io_uring 上验证，无需改通用 `EventLoop` 或 `scoop.platform`。
 - **验证**　用 Python socketpair 覆盖读、写满后重新可写、对端关闭、跨线程唤醒和撤销时恰好就绪。等待被取消后立即关闭并复用 fd 数字，验证没有旧事件交付到新注册。空闲时应停止唤醒。若无法嵌套等待 selector，再评估对任意 fd 的读写监听和同步撤销。
 - **已有证据**　[隔离实验](PLAN.md) 在 macOS 和 Linux 分别用系统 kqueue、epoll 观察到了 Python selector 的可读事件。尚未在 Scoop 原生后端接通这条路径。
 

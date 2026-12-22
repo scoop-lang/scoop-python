@@ -21,7 +21,7 @@ assert scores.run_with_scoop(main) == 42
 ```
 
 - Python 已启动时，由同步调用进入 `sp_host_run`，在调用线程执行 `eventLoop().run`。`ctypes.CDLL` 在执行 Scoop 时释放 GIL。每次推进 Python 使用保持强引用的 `CFUNCTYPE` 回调，在该线程取得 GIL，返回后交还控制权。所有异常在进入原生边界前保存，返回同步调用者时再抛出。
-- 若线程已有运行中的 Python 循环，同步入口直接报错并指出应使用通常的 `await`。Scoop 已有运行中的 EventLoop 和 Job 时，另一个接入点是在其作用域内挂起等待 Python，直接使用现有执行器，不嵌套调用 `run`。
+- 若线程已有运行中的 Python 循环，同步入口直接报错并指出应使用通常的 `await`。Scoop 已有运行中的单线程 `PlatformEventLoop` 和 Job 时，另一个接入点是在其 owner 线程的作用域内挂起等待 Python，直接使用现有执行器，不嵌套调用 `run`。首批不将可迁移的多 worker 执行器用作 Python 主循环。
 - 独立 Scoop 程序做进程入口时另需嵌入 CPython、配置模块查找路径和解释器寿命。它可以复用下述调度机制，属于独立交付物。普通 wheel 不链接特定版本的 libpython，也不终止调用方的解释器。
 
 ### 进程从 Scoop 启动时
@@ -79,7 +79,7 @@ Python sockets / cross-thread wake
            step(asyncio)
 ```
 
-所需的最小 Scoop 能力是一个可取消的 `waitReadable(borrowedFd)`，或者等价的单次监听与撤销完成通知。只借用、不读、不关闭。取消返回后不再有后端对这个 fd 的访问。关闭客体循环前先解除监听。一次通知可能已经失效，允许空步骤，随后重新等待即可。不能假设每次都有一条新的用户数据。
+拟使用 [PlatformEventLoop.waitReadable(fd)](WAIT-READABLE.md)。空闲时单独启动一个等待 fd 的子任务，最近的 Python 计时器到期就取消这个子任务。无论谁先到，等该轮作用域退出、后端不再使用借来的 fd 后再推进 Python。一次通知可能已经失效，允许空步骤，随后重新等待即可。
 
 [最小实验](PLAN.md) 已验证另一层 kqueue 或 epoll 可以通过聚合描述符观察 socket 和跨线程唤醒。Scoop 的实际原生后端仍需单独验证，尤其是 Linux 的 io_uring。现有 `EventLoopHost.watch` 让宿主监听 Scoop，无法直接承担此处职责。
 

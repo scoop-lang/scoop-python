@@ -26,8 +26,8 @@
 | 2 | 普通 library 自动绑定 | 用跨 Cone HIR 生成独立根和 Python 函数。无须手写 `@Export`。验证整数边界、含零的文本与字节、可空结果、异常和错误诊断。 |
 | 3 | Python 驱动任务树，双向等待 | 直接运行 README 示例。覆盖多个根、并发子任务、yield、阻塞任务、Python 回调同步及异步失败、反向再次调用、取消和关闭。本阶段不依赖原生 EventLoop。 |
 | 4 | 沿用原生 I/O | `attach` 接入现有 Python 循环。测试注册失败、关闭时尚未开始的请求、ready 栈内关闭、撤销通知完成顺序、真实 TCP 和定时器。 |
-| 5 | Python 实现 Scoop EventLoop | 与原生实现跑相同的资源行为测试。先处理[主机名连接缺口](GAPS.md)，再交付完整桌面服务，覆盖短写、EOF、UDP 截断、文件取消、TTY 和 PTY 回收。 |
-| 6 | Scoop 拥有主循环 | 先交付就绪工作、计时器、跨线程唤醒和双向等待。另行验证[聚合描述符等待](GAPS.md)，然后用标准 asyncio socket、管道与本地 TCP 客户端验证网络兼容性。 |
+| 5 | Python 实现 Scoop EventLoop | 与原生实现跑相同的资源行为测试。先处理[主机名连接缺口](TCP-CONNECT.md)，再交付完整桌面服务，覆盖短写、EOF、UDP 截断、文件取消、TTY 和 PTY 回收。 |
+| 6 | Scoop 拥有主循环 | 先交付就绪工作、计时器、跨线程唤醒和双向等待。另行验证[聚合描述符等待](WAIT-READABLE.md)，然后用标准 asyncio socket、管道与本地 TCP 客户端验证网络兼容性。 |
 
 第 5 和第 6 项的上游验证可以各自开展。反向循环不依赖 PythonEventLoop 的实现。若产品优先需要 Scoop 宿主，可在第 3 项共用的回调协议完成后先做第 6 项。
 
