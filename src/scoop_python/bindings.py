@@ -57,6 +57,37 @@ def declarations(header: Path, names: list[str]) -> list[Export]:
     if internal := _RUNTIME.intersection(names):
         raise ValueError(f"Runtime entry points cannot be exported: {sorted(internal)}")
 
+    exports = _prototypes(header, names)
+    for export in exports:
+        for kind in (export.result, *export.arguments):
+            if kind not in _SCALARS:
+                raise ValueError(f"{export.name}: unsupported C type {kind!r}")
+    return exports
+
+
+def check_bridge(header, *, host):
+    expected = [
+        Export(
+            "scoopy_start",
+            "void",
+            (
+                "int32_t",
+                "int8_t *",
+                "int64_t",
+                "void(int32_t,int8_t *,int64_t)",
+                "void(int32_t,int32_t,uint64_t,int8_t *,int64_t)",
+            ),
+        ),
+        Export("scoopy_resume", "void", ("uint64_t", "int32_t", "int8_t *", "int64_t")),
+    ]
+    if host:
+        expected.append(Export("scoopy_host", "int32_t", ("int32_t", "int64_t()")))
+    actual = _prototypes(header, [e.name for e in expected])
+    if actual != expected:
+        raise ValueError(f"{header}: unexpected generated C ABI: {actual}")
+
+
+def _prototypes(header, names):
     resource = subprocess.check_output(["clang", "-print-resource-dir"], text=True).strip()
     args = ["-x", "c", "-std=c11", "-resource-dir", resource]
     if sys.platform == "darwin":
@@ -85,10 +116,25 @@ def declarations(header: Path, names: list[str]) -> list[Export]:
         ):
             raise ValueError(f"{decl.spelling}: expected a fixed cdecl prototype")
         result = decl.result_type.spelling
-        arguments = tuple(arg.type.spelling for arg in decl.get_arguments())
-        for kind in (result, *arguments):
-            if kind not in _SCALARS:
-                raise ValueError(f"{decl.spelling}: unsupported C type {kind!r}")
+
+        def describe(t):
+            if t.get_canonical().kind != cindex.TypeKind.POINTER:
+                return t.spelling
+            if t.kind == cindex.TypeKind.ELABORATED:
+                t = t.get_declaration().underlying_typedef_type
+            pointee = t.get_pointee()
+            if pointee.kind != cindex.TypeKind.FUNCTIONPROTO:
+                return t.spelling
+            if pointee.is_function_variadic() or convention(pointee) != 1:
+                raise ValueError("expected a fixed cdecl callback")
+            return (
+                pointee.get_result().spelling
+                + "("
+                + ",".join(a.spelling for a in pointee.argument_types())
+                + ")"
+            )
+
+        arguments = tuple(describe(arg.type) for arg in decl.get_arguments())
         found[decl.spelling] = Export(decl.spelling, result, arguments)
     if missing := sorted(set(names) - found.keys()):
         raise ValueError(f"No matching C exports in {header}: {missing}")

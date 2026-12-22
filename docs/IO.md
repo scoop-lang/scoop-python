@@ -1,14 +1,14 @@
 # 让 Python 提供 Scoop I/O
 
-先看业务代码调用的是谁。只等待传入的 Python 挂起函数时沿用[纯任务树](ASYNC.md)，Python 回调内部可以自由使用它自己的异步库。调用 `currentEventLoop()` 的既有 Scoop 库需要在执行上下文中拿到 `scoop.asyncio.EventLoop`。构建时可以选择 I/O 的提供方。
+先看业务代码调用的是谁。只等待传入的 Python 挂起函数时沿用[纯任务树](ASYNC.md)，Python 回调内部可以自由使用它自己的异步库。调用 `currentEventLoop()` 的既有 Scoop 库需要在执行上下文中拿到 `scoop.asyncio.EventLoop`。当前生成器对带单个 `context(loop: EventLoop)` 的公开挂起函数自动提供原生循环。若依赖间接使用 `currentEventLoop()`，可在库内加一层带该上下文的入口。下表对比当前路径和完整 Python 适配器的设计。
 
 | 选项 | 谁实现 I/O | 谁运行 Scoop 工作 |
 | --- | --- | --- |
-| `io = "none"` | 不安装 Scoop I/O 服务 | PythonExecutor |
-| `io = "python"` | Python 的 asyncio 和标准库，Scoop 侧提供接口适配器 | PythonExecutor |
-| `io = "native"` | 原生 PlatformEventLoop | 原生循环的执行器，由 Python 的通知回调驱动 |
+| 纯任务树 | 不安装 Scoop I/O 服务 | PythonExecutor |
+| Python 适配器设计 | Python 的 asyncio 和标准库，Scoop 侧提供接口适配器 | PythonExecutor |
+| 原生循环 | 原生 PlatformEventLoop | 原生循环的执行器，由 Python 的通知回调驱动 |
 
-不能从公开签名看出所有间接 I/O 调用，作者按业务依赖选择。缺少必要的 Context 时报告原始错误并给出配置提示，禁止隐式切换主循环。
+完整的 PythonEventLoop 仍处于设计阶段。构建配置目前没有 `io` 开关。
 
 ## PythonEventLoop
 
@@ -30,7 +30,7 @@ Scoop 发起请求后挂起，Python 通过与异步回调相同的通知机制�
 | `executor`、`sleep`、`schedule` | 同一执行器，使用 `loop.time()` 和 `call_at` | 拒绝负时长，零时长也排队。按相对时差换算，触发时复核截止时间。 |
 | `resolve` | `loop.getaddrinfo` | 保留地址族、端口、IPv6 scope id 与 DNS 错误域，按 Scoop 语义去重和排序。 |
 | `connectTcp(address)`、`listenTcp` | 非阻塞 socket，`sock_connect`、`sock_accept`，就绪后单次 `recv` 或 `send` | 读写可独立进行，支持短读、短写、EOF、半关闭。可写通知后仍可能需要再次等待。 |
-| `connectTcp(host, port, options)` | 导入 [EventLoop 扩展函数](TCP-CONNECT.md)，只把解析、按地址连接和相对等待交给 Python | 保留双栈竞速、超时、并发上限、追踪和失败列表。 |
+| `connectTcp(host, port, options)` | 继承 [EventLoop 默认方法](TCP-CONNECT.md)，只把解析、按地址连接和相对等待交给 Python | 保留双栈竞速、超时、并发上限、追踪和失败列表。 |
 | `bindUdp` | `sendto` 和能返回截断标志的 `recvmsg` | 每次处理一份报文，保留来源、截断标志和零长度报文。 |
 | `openFile`、`metadata`、`openDirectory` | 在线程池运行 `os.open`、`stat`、`scandir` 等操作 | 还原打开选项、权限、文件位置、截断、同步数据和元数据、目录游标及关闭。 |
 | `moveFile`、`deleteFile`、`createDirectories`、`createTempFile` | 平台文件操作和独占临时文件创建 | 保留不覆盖、umask、链接处理、原始路径字节和取消时对未交付文件的清理。需要原子不覆盖时使用平台原语。 |
@@ -51,11 +51,11 @@ Python 端使用 [asyncio 循环的网络及 fd 接口](https://docs.python.org/
 
 ## 由 Python 接收原生循环的通知
 
-`io = "native"` 适合希望沿用 Scoop DNS、TCP、文件或终端实现的库。可以复用现有的 `eventLoop().attach(host, onClosed)`。
+[原生桥](../src/scoop_python/templates/io.scoop) 在普通 Python 循环内为每次调用执行 `eventLoop().attach(host, onClosed)`。使用 [run_with_scoop](SCOOP-HOST.md) 时同一模块内的调用共享当前宿主循环。
 
 1. 在 Python 循环 owner 线程、已有 Scoop Job 和循环之外启动单次使用的 `PlatformEventLoop`。`EventLoopHost.isCurrentThread` 检查归属。`watch` 接收借用的 `ReadableDescriptor`，通过 Python `add_reader` 安排通知。注册栈上不得直接运行 ready。Python 只转交通知，不消费、不重置、不关闭该描述符。
-2. `EventLoopSession.post` 只用于提交新操作。在会话的作用域中分发子任务，每次调用在自己的结构化作用域内接收失败并转换为结果，避免一个请求的普通异常取消相邻请求。回复由原等待槽接收，交给 continuation 保存的执行器。取消直接针对对应 Job。
-3. `post` 返回 false 表示未保留。关闭可能清掉已接纳但未执行的消息。桥追踪每个未启动请求，先拒绝新请求并完成或撤销既有请求，再 `requestClose()`。异常关闭时对未启动项逐一返回错误。不能把收尾必需的确认消息只放进 `post` 队列。
+2. 每个独立会话通过 `EventLoopSession.post` 提交一次根操作。子任务在结构化作用域内运行，调用失败转为本次调用的异常，其他独立的会话不受影响。
+3. 外层取消或根操作退出时调用 `requestClose()`。关闭可能清掉已接纳但未执行的消息。尚未交付结果的会话在 `onClosed` 中报告原生错误或取消。
 4. `EventLoopWatch.remove` 先使排队中的旧通知失效，执行 `remove_reader`，在最后一次 ready 返回后再调用一次 `onRemoved`。Python 持续驱动直到 `onClosed`，随后才能释放会话。原生后端的系统要求仍然适用。
 
 依据为 `scoop-base-cones/src/scoop.asyncio/platform/desktop/event_loop.scoop`、`src/loop/host/host.scoop`、`src/loop/loop_mailbox.scoop`、`src/loop/scheduled_timer.scoop` 和 `scoop.platform/src/memory/native_byte_borrow.scoop`。

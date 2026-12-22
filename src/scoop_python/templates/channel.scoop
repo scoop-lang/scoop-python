@@ -1,0 +1,113 @@
+package scoopy.bridge
+
+// Each ticket is transferred once to Python, then consumed once by resumeTicket.
+@Export
+public class Ticket internal constructor(internal val resume: (Int, Reader) -> Unit)
+
+public typealias Output = FunPtr<(Int, Ptr<Byte>, Long) -> Unit>
+
+public typealias Request = FunPtr<(Int, Int, GcHandle<Ticket>, Ptr<Byte>, Long) -> Unit>
+
+@Export(abi = "c", name = "scoopy_resume")
+public fun resumeTicket(ticket: GcHandle<Ticket>, status: Int, pointer: Ptr<Byte>, size: Long) {
+    val input = receive(pointer, size)
+    @Unsafe {
+        val action = releaseGcHandle(ticket)
+        action.resume(status, input)
+    }
+}
+
+private class Response {
+    var code = 0
+    var data: Reader? = None
+}
+
+private class PythonError(val number: Int) : Exception(Some("Python callback failed"))
+
+internal fun failure(status: Int): Throwable = if (status < 0)
+    CancellationException()
+else
+    PythonError(status)
+
+internal class Channel(private val output: Output, private val request: Request) {
+    private var closed = false
+
+    private fun notify(kind: Int, index: Int, ticket: GcHandle<Ticket>, data: Writer) {
+        @Unsafe {
+            data
+                .data
+                .toArray()
+                .withDataPointer { p, n ->
+                    @Unsafe {
+                        request(kind, index, ticket, p, n)
+                    }
+                }
+        }
+    }
+
+    fun send(kind: Int, index: Int, data: Writer, resume: (Int, Reader) -> Unit) {
+        if (closed) throw IllegalStateException(Some("Python call has finished"))
+        @Unsafe {
+            notify(kind, index, getGcHandle(Ticket(resume)), data)
+        }
+    }
+
+    fun finish(status: Int, data: Writer) {
+        closed = true
+        @Unsafe {
+            data
+                .data
+                .toArray()
+                .withDataPointer { p, n ->
+                    @Unsafe {
+                        output(status, p, n)
+                    }
+                }
+        }
+    }
+
+    fun fail(error: Throwable) {
+        val data = Writer()
+        if (error is PythonError) {
+            finish(error.number, data)
+        } else if (error is CancellationException) {
+            finish(-1, data)
+        } else {
+            if (error is Exception)
+                data.string(error.message ?: "Scoop exception")
+            else
+                data.string("Scoop throwable")
+            finish(if (error is IllegalArgumentException) -3 else -2, data)
+        }
+    }
+
+    fun call(index: Int, data: Writer): Reader {
+        val answer = Response()
+        send(3, index, data) { status, input ->
+            answer.code = status
+            answer.data = Some(input)
+        }
+        if (answer.code != 0) throw failure(answer.code)
+        return answer.data!!
+    }
+
+    suspend fun awaitCall(index: Int, data: Writer): Reader {
+        if (closed) throw IllegalStateException(Some("Python call has finished"))
+        return suspendCancellableCoroutine<Reader> { next ->
+            val action = Ticket { status, input ->
+                if (status == 0)
+                    next.tryResume(input)
+                else
+                    next.tryResumeWithException(failure(status))
+                Unit
+            }
+            @Unsafe {
+                val ticket = getGcHandle(action)
+                notify(4, index, ticket, data)
+                // Cancellation refers to the original request. Only its reply
+                // consumes the handle, even when the continuation is cancelled.
+                next.invokeOnCancellation { _ -> notify(5, index, ticket, Writer()) }
+            }
+        }
+    }
+}

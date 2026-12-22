@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling>=1.27", "scoop-python"]
+build-backend = "hatchling.build"
+
+[project]
+name = "scoop-example-io"
+version = "0.1.0"
+requires-python = ">=3.11"
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/target", "/dist", "/build", "/.venv", "*/__pycache__", "*.pyc"]
+
+[tool.hatch.build.targets.wheel]
+bypass-selection = true
+
+[tool.hatch.build.targets.wheel.hooks.scoop]
+module = "scoop_io"
+exports = ["demo.io.delayed", "demo.io.connectLocal"]

@@ -1,0 +1,94 @@
+package scoopy.bridge
+
+import scoop.asyncio.*
+import scoop.asyncio.host.waitReadable
+import scoop.time.Duration
+
+// One host scope drives all the native requests made by the Python guest.
+internal class GuestSession(val loop: PlatformEventLoop, private val scope: CoroutineScope) {
+    fun submit(channel: Channel, block: suspend (EventLoop) -> Writer) {
+        val owner = loop
+        scope
+            .launch {
+                try {
+                    val value = coroutineScope<Writer> {
+                        val root = job
+                        channel.send(2, 0, Writer()) { status, _ -> if (status < 0) root.cancel() }
+                        block(owner)
+                    }
+                    channel.finish(0, value)
+                } catch (error: Throwable) {
+                    channel.fail(error)
+                }
+            }
+    }
+}
+
+private suspend fun awaitGuest(loop: PlatformEventLoop, fd: Int, nanos: Long) {
+    if (nanos < 0L) {
+        @Unsafe {
+            loop.waitReadable(fd)
+        }
+        return
+    }
+    coroutineScope<Unit> {
+        val watch = async<Unit> {
+            @Unsafe {
+                loop.waitReadable(fd)
+            }
+        }
+        val timer = loop.schedule(Duration.nanoseconds(nanos)) { _ -> watch.cancel() }
+        try {
+            watch.await()
+        } catch (_: CancellationException) {
+            ensureActive()
+        } finally {
+            timer.dispose()
+        }
+    }
+}
+
+// A C export starts a fresh managed execution. The calling thread can reenter
+// it while stepping Python. Keep only an owned handle in thread-local storage.
+@ThreadLocal
+private var guestHandle: ULong = 0uL
+
+internal fun currentGuest(): GuestSession? {
+    if (guestHandle == 0uL) return None
+    @Unsafe {
+        val guest = releaseGcHandle(GcHandle<GuestSession>(guestHandle))
+        guestHandle = getGcHandle(guest).raw
+        return Some(guest)
+    }
+}
+
+private fun advance(session: GuestSession, step: FunPtr<() -> Long>): Long {
+    @Unsafe {
+        guestHandle = getGcHandle(session).raw
+        try {
+            return step()
+        } finally {
+            releaseGcHandle(GcHandle<GuestSession>(guestHandle))
+            guestHandle = 0uL
+        }
+    }
+}
+
+// Python returns -1 when finished, -2 for an unbounded wait, 0 for another
+// ready batch, or the relative nanoseconds until its next timer.
+@Export(abi = "c", name = "scoopy_host")
+public fun runGuest(fd: Int, step: FunPtr<() -> Long>): Int = try {
+    val loop = eventLoop()
+    loop
+        .run<Int> {
+            val session = GuestSession(loop, this)
+            while (true) {
+                val delay = advance(session, step)
+                if (delay == -1L) break
+                if (delay == 0L) yieldCoroutine() else awaitGuest(loop, fd, delay)
+            }
+            0
+        }
+} catch (_: Throwable) {
+    -1
+}

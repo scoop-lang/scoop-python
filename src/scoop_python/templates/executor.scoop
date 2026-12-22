@@ -1,0 +1,42 @@
+package scoopy.bridge
+
+private class PythonExecutor(val channel: Channel) : CoroutineExecutor {
+    public override fun registerTask(parent: ExecutorTask?): ExecutorTask = Registration(this)
+}
+
+private class Registration(val owner: PythonExecutor) : ExecutorTask {
+    public override val executor: CoroutineExecutor get() = owner
+
+    public override fun dispatch(work: CoroutineWork) {
+        owner.channel.send(0, 0, Writer()) { _, _ -> work.run() }
+    }
+
+    public override fun dispatchBlocking(work: BlockingWork) {
+        owner.channel.send(1, 0, Writer()) { _, _ -> work.run() }
+    }
+
+    public override fun complete() {}
+}
+
+private class Completion(val channel: Channel) : Continuation<Writer> {
+    public override fun resume(value: Writer) {
+        channel.finish(0, value)
+    }
+    public override fun resumeWithException(error: Throwable) {
+        channel.fail(error)
+    }
+}
+
+internal fun launchCall(channel: Channel, block: suspend () -> Writer) {
+    startDispatchedCoroutine<Writer>(
+        PythonExecutor(channel),
+        {
+            coroutineScope<Writer> {
+                val root = job
+                channel.send(2, 0, Writer()) { status, _ -> if (status < 0) root.cancel() }
+                block()
+            }
+        },
+        Completion(channel)
+    )
+}

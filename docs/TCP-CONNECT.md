@@ -1,20 +1,20 @@
 # 让外部 EventLoop 复用主机名连接
 
-`scoop.asyncio` 0.1.6 提供公开扩展函数。外部循环负责按族解析、按地址连接和相对等待。双栈竞速、跟踪、超时、异常和清理留在基础库内。以下文件相对于 `scoop-base-cones/src/scoop.asyncio/`。
+`scoop.asyncio` 0.1.7 将主机名连接作为 `EventLoop` 的挂起默认方法提供。外部循环负责按族解析、按地址连接和相对等待。双栈竞速、跟踪、超时、异常和清理留在基础库内。以下文件相对于 `scoop-base-cones/src/scoop.asyncio/`。
 
 ## 接口和调用路径
 
-`EventLoop` 保留 `connectTcp(address: SocketAddress)` 成员。`src/tcp_connect_host.scoop` 定义主机名重载。
+`EventLoop` 保留 `connectTcp(address: SocketAddress)` 成员。接口的主机名重载委托 `src/tcp_connect_host.scoop` 中的内部函数。
 
 ```scoop
-public suspend fun EventLoop.connectTcp(
+public suspend fun connectTcp(
     host: OsString,
     port: Int,
     options: TcpConnectOptions = tcpConnectOptions()
-): AsyncTcpStream
+): AsyncTcpStream = connectTcpHost(this, host, port, options)
 ```
 
-使用 `import scoop.asyncio.*` 的调用方保持原写法。逐项导入时增加 `import scoop.asyncio.connectTcp`。自定义循环移除主机名重载的 `override`。Scoop 0.1.6 编译器在另一个 Cone 的类继承挂起接口默认方法时会在 MIR 降级中崩溃，扩展函数避开了这条路径。`PythonEventLoop` 处理按地址连接时直接使用给定的 IP 和端口。
+使用 `import scoop.asyncio.*` 的调用方保持原写法。0.1.6 曾用顶层扩展规避跨 Cone 继承挂起默认方法的编译器问题。使用 Scoop 0.1.8 和 asyncio 0.1.7 时应删除单独的 `import scoop.asyncio.connectTcp`。自定义循环可直接继承主机名重载。`PythonEventLoop` 处理按地址连接时直接使用给定的 IP 和端口。
 
 | 原有依赖 | 当前实现 | 所在位置 |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ public suspend fun EventLoop.connectTcp(
 
 ## 入口检查和恢复位置
 
-1. 在读取端口和发送跟踪事件前，取得 `loop.executor` 验证循环寿命。把 `LoopOwner.requireJob` 里按精确 `EventLoop` 绑定检查对象身份、要求未完成 Job 及可选取消检查的部分提取为包内函数。原生操作仍先检查自己的 running 状态，扩展函数对传入的 `loop` 执行相同绑定检查。端口范围仍为 0 至 65535。零超时也要经过入口检查。
+1. 在读取端口和发送跟踪事件前，取得 `loop.executor` 验证循环寿命。把 `LoopOwner.requireJob` 里按精确 `EventLoop` 绑定检查对象身份、要求未完成 Job 及可选取消检查的部分提取为包内函数。原生操作仍先检查自己的 running 状态，默认实现对传入的 `loop` 执行相同绑定检查。端口范围仍为 0 至 65535。零超时也要经过入口检查。
 2. 调用方已有 executor 时，保留目前的 `coroutineScope`。例如在 `async(workers)` 里调用时，竞速控制协程仍属于 workers，具体 I/O 归各自循环。不能要求当前 executor 与 `loop.executor` 相同。
 3. 有合法 Job 和循环绑定但没有 executor 时，使用一次 `withExecutor(loop.executor)` 运行同一段作用域正文。这样即使取消从外线程触发，竞速控制协程也有明确的恢复位置。这条路径需要单独验收，常规调用无需额外切换。
 4. `TcpRaceMailbox` 去掉 `LoopOwner` 参数。发送者在已有 `IoLock` 内决定排队、取走唯一等待者或拒绝，出锁后才恢复。`next()` 在同一把锁内取队首或登记等待者。注册阶段的同步完成由 core 的挂起握手处理，已经挂起的 continuation 由它保存的 execution 调度。无需增加公开 `post`，也不能为每条消息另启动协程。
@@ -61,7 +61,7 @@ public suspend fun EventLoop.connectTcp(
 ## 验收
 
 1. 沿用 `tests/tcp/connect_plan.scoop`、`connect_host.scoop`、`connect_deadlines.scoop`、`connect_deadline_resolution.scoop` 和 `connect_cancellation.scoop`。更新测试里的 `TcpRaceMailbox()` 构造。用已有的工作栅栏或可控通知触发竞态。
-2. 在 `consumer-tests` 以 `EventLoop` 静态类型调用已编译库的扩展函数，验证省略 options 和显式 options 两种调用。外部实现验收使用实际 Python 适配器，检查只接收按族解析、按地址连接与相对等待请求，且无需构造任何内部事件或异常。
+2. 在 `consumer-tests` 以实现类及 `EventLoop` 两种静态类型调用已编译库的默认方法，验证省略 options 和显式 options 两种调用。外部实现验收使用实际 Python 适配器，检查只接收按族解析、按地址连接与相对等待请求，且无需构造任何内部事件或异常。
 3. 验证 IPv4 先到、IPv6 先到、一族超时、两族均失败、连接阶段零超时、观察者抛错、独立取消和父任务取消。两条成功连接几乎同时到达时，通过对端 EOF 与胜者可读写确认所有权。
 4. 在单线程、独立 workers 和 `asyncRuntime` 多 reactor 下验证跨线程恢复、显式执行器归属、调用方捕获失败后仍可使用。另测有 Job 但无 executor 时的恢复及关闭。
 

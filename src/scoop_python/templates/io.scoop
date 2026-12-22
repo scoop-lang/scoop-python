@@ -1,0 +1,97 @@
+package scoopy.bridge
+
+import scoop.asyncio.*
+import scoop.asyncio.host.*
+import scoop.platform.concurrent.currentThreadId
+
+// Python owns the reader registration. Only the native loop consumes its
+// descriptor. One readiness notification consumes one pending drive ticket.
+private class PythonHost(private val channel: Channel) : EventLoopHost, EventLoopWatch {
+    private val owner = currentThreadId()
+    private var removed = false
+    private var installError: Throwable? = None
+
+    public override fun isCurrentThread(): Boolean = currentThreadId() == owner
+
+    @Unsafe
+    public override fun watch(
+        notification: EventLoopNotification,
+        ready: () -> Unit
+    ): EventLoopWatch {
+        val fd = when (notification) {
+            case ReadableDescriptor(val value) -> value
+            case WindowsEvent(_) -> throw IllegalArgumentException(Some("expected a descriptor"))
+        }
+        arm(fd, ready)
+        when (installError) {
+            case Some(val error) -> throw error
+            case None -> return this
+        }
+    }
+
+    private fun arm(fd: Int, ready: () -> Unit) {
+        channel
+            .send(6, fd, Writer()) { status, _ ->
+                if (status != 0) {
+                    installError = Some(failure(status))
+                } else {
+                    ready()
+                    if (!removed) arm(fd, ready)
+                }
+            }
+    }
+
+    public override fun remove(onRemoved: () -> Unit) {
+        removed = true
+        channel.send(7, 0, Writer()) { _, _ -> onRemoved() }
+    }
+}
+
+private class Outcome(val channel: Channel) {
+    var value: Writer? = None
+    var problem: Throwable? = None
+
+    fun closed(error: Throwable?) {
+        when (error) {
+            case Some(val cause) -> channel.fail(cause)
+            case None ->
+                when (problem) {
+                    case Some(val cause) -> channel.fail(cause)
+                    case None ->
+                        when (value) {
+                            case Some(val data) -> channel.finish(0, data)
+                            case None -> channel.fail(CancellationException())
+                        }
+                }
+        }
+    }
+}
+
+internal fun launchIo(channel: Channel, block: suspend (EventLoop) -> Writer) {
+    when (currentGuest()) {
+        case Some(val guest) -> {
+            guest.submit(channel, block)
+            return
+        }
+
+        case None -> {}
+    }
+    val result = Outcome(channel)
+    val session = eventLoop().attach(PythonHost(channel)) { error -> result.closed(error) }
+    channel.send(2, 0, Writer()) { status, _ -> if (status < 0) session.requestClose() }
+    session
+        .post {
+            val scope = this
+            scope
+                .launch {
+                    try {
+                        result.value = Some(coroutineScope<Writer> { block(session.loop) })
+                    } catch (error: Throwable) {
+                        result.problem = Some(error)
+                    } finally {
+                        session.requestClose()
+                    }
+                }
+            Unit
+        }
+}

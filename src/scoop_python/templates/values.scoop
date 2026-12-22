@@ -1,0 +1,87 @@
+package scoopy.bridge
+
+// Everything retained after a call is owned by Scoop. Borrowed native buffers
+// never cross a suspension or a callback return.
+internal class Reader(private val data: Array<Byte>) {
+    private var offset: Long = 0L
+
+    fun word(): ULong {
+        var bits = 0uL
+        var shift = 0L
+        while (shift < 64L) {
+            bits = bits.or(data[offset].toUByte().toULong().shl(shift))
+            offset += 1L
+            shift += 8L
+        }
+        return bits
+    }
+
+    fun bytes(): Array<Byte> {
+        val size = word().toLong()
+        val start = offset
+        offset += size
+        return Array<Byte>(size) { index -> data[start + index] }
+    }
+
+    fun unsignedBytes(): Array<UInt8> {
+        val part = bytes()
+        return Array<UInt8>(part.size) { index -> part[index].toUByte() }
+    }
+
+    fun string(): String = String.fromUtf8(bytes())
+
+    fun <T> list(read: () -> T): ArrayList<T> {
+        var count = word().toLong()
+        val result = ArrayList<T>(count)
+        while (count > 0L) {
+            result.add(read())
+            count -= 1L
+        }
+        return result
+    }
+}
+
+private fun readByte(pointer: Ptr<Byte>, index: Long): Byte {
+    @Unsafe {
+        return pointer.load(index)
+    }
+}
+
+internal fun receive(pointer: Ptr<Byte>, size: Long): Reader = Reader(
+    Array<Byte>(size) { index -> readByte(pointer, index) }
+)
+
+internal class Writer {
+    val data: ArrayList<Byte> = ArrayList<Byte>()
+
+    fun word(bits: ULong) {
+        var shift = 0L
+        while (shift < 64L) {
+            data.add(bits.shr(shift).toByte())
+            shift += 8L
+        }
+    }
+
+    fun bytes(value: List<Byte>) {
+        word(value.size.toULong())
+        for (byte in value)
+            data.add(byte)
+    }
+
+    fun unsignedBytes(value: List<UInt8>) {
+        word(value.size.toULong())
+        for (byte in value)
+            data.add(byte.toByte())
+    }
+
+    fun string(value: String) {
+        word(value.byteLength.toULong())
+        var index = 0L
+        while (index < value.byteLength) {
+            data.add(value.getUtf8ByteAt(index))
+            index += 1L
+        }
+    }
+}
+
+internal fun <T> typed(value: T): T = value

@@ -1,0 +1,18 @@
+package demo.io
+
+import scoop.asyncio.*
+import scoop.platform.system.OsString
+import scoop.time.Duration
+
+context(loop: EventLoop)
+public suspend fun delayed(value: Int, millis: Long, result: suspend (Int) -> Int): Int {
+    loop.sleep(Duration.milliseconds(millis))
+    return result(value)
+}
+
+context(loop: EventLoop)
+public suspend fun connectLocal(port: Int): Boolean {
+    val client = loop.connectTcp(OsString.fromString("localhost"), port)
+    client.close()
+    return true
+}

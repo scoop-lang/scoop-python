@@ -1,0 +1,88 @@
+package demo.values
+
+import scoop.collections.*
+
+public fun add(a: Int, b: Int = 1): Int = a + b
+
+public suspend fun twice(value: Int): Int {
+    yieldCoroutine()
+    return value * 2
+}
+
+public suspend fun score(name: String, lookup: suspend (String) -> Int): Int = lookup(name) + 2
+
+public fun transform(text: String, convert: (String) -> String): String = convert(text)
+
+public fun checked(value: Int): Int {
+    if (value < 0) throw IllegalArgumentException(Some("negative value"))
+    return value
+}
+
+public fun nothing() {}
+
+public fun greet(enabled: Boolean, initial: Char, text: String): (Boolean, Char, String) = (
+    enabled,
+    initial,
+    text
+)
+
+public fun signed(value: (Int8, Short, Int, Long)): (Int8, Short, Int, Long) = value
+
+public fun unsigned(value: (UByte, UShort, UInt, ULong)): (UByte, UShort, UInt, ULong) = value
+
+public fun decimals(a: Float, b: Double): (Float, Double) = (a, b)
+
+public fun optional(value: String?): String? = value
+
+public fun binary(value: Array<Byte>): Array<Byte> = value
+
+public fun buffer(value: MutableArray<UInt8>): MutableArray<UInt8> = value
+
+public fun nested(value: List<Array<Int?>>): List<Array<Int?>> = value
+
+public fun labels(value: Map<String, List<Int>>): Map<String, List<Int>> = value
+
+public fun unique(value: Set<String>): Set<String> = value
+
+public fun queue(from: Collection<String>, pending: ArrayDeque<String>): (
+    Collection<String>,
+    ArrayDeque<String>
+) {
+    for (value in from)
+        pending.addLast(value)
+    return (from, pending)
+}
+
+public fun sum(vararg numbers: Int): Int {
+    var result = 0
+    for (n in numbers)
+        result += n
+    return result
+}
+
+public fun octets(vararg values: Byte): Array<Byte> = values
+
+public suspend fun offload(input: Int, step: (Int) -> Int): Int = blocking { step(input) }
+
+public fun pick(value: Int): Int = value
+
+public fun pick(value: Int, extra: Int = 1): Int = value + extra
+
+public fun pick(value: Long): Long = value
+
+public suspend fun parallel(lookup: suspend (Int) -> Int): Int = coroutineScope<Int> {
+    val a = async { lookup(19) }
+    val b = async { lookup(23) }
+    a.await() + b.await()
+}
+
+public suspend fun cancelOne(lookup: suspend (String) -> Int): Int = coroutineScope<Int> {
+    val child = launch {
+        lookup("child");
+        Unit
+    }
+    lookup("ready")
+    child.cancel()
+    child.join()
+    lookup("done")
+}

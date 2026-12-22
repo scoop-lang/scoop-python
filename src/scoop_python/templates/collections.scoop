@@ -1,0 +1,32 @@
+package scoopy.bridge
+
+import scoop.collections.*
+
+internal fun <T> readDeque(input: Reader, read: () -> T): ArrayDeque<T> {
+    val result = ArrayDeque<T>()
+    var count = input.word().toLong()
+    while (count > 0L) {
+        result.addLast(read())
+        count -= 1L
+    }
+    return result
+}
+
+internal fun <K, V, M : MutableMap<K, V>> readMap(input: Reader, result: M, read: () -> (K, V)): M {
+    var count = input.word().toLong()
+    while (count > 0L) {
+        val entry = read()
+        result.put(entry._1, entry._2)
+        count -= 1L
+    }
+    return result
+}
+
+internal fun <T, S : MutableSet<T>> readSet(input: Reader, result: S, read: () -> T): S {
+    var count = input.word().toLong()
+    while (count > 0L) {
+        result.add(read())
+        count -= 1L
+    }
+    return result
+}

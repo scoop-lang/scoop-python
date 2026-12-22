@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling>=1.27", "scoop-python"]
+build-backend = "hatchling.build"
+
+[project]
+name = "scoop-example-values"
+version = "0.1.0"
+requires-python = ">=3.11"
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/target", "/dist", "/build", "/.venv", "*/__pycache__", "*.pyc"]
+
+[tool.hatch.build.targets.wheel]
+bypass-selection = true
+
+[tool.hatch.build.targets.wheel.hooks.scoop]
+module = "scoop_values"
+exports = [
+  "demo.values.add",
+  "demo.values.twice",
+  "demo.values.score",
+  "demo.values.parallel",
+  "demo.values.cancelOne",
+  "demo.values.transform",
+  "demo.values.checked",
+  "demo.values.nothing",
+  "demo.values.greet",
+  "demo.values.signed",
+  "demo.values.unsigned",
+  "demo.values.decimals",
+  "demo.values.optional",
+  "demo.values.binary",
+  "demo.values.buffer",
+  "demo.values.nested",
+  "demo.values.labels",
+  "demo.values.unique",
+  "demo.values.queue",
+  "demo.values.sum",
+  "demo.values.octets",
+  "demo.values.offload",
+  { path = "demo.values.pick", name = "pick_plus", parameters = ["Int", "Int"] },
+  { path = "demo.values.pick", name = "pick_int", parameters = ["Int"] },
+  { path = "demo.values.pick", name = "pick_long", parameters = ["Long"] },
+]

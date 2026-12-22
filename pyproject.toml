@@ -6,10 +6,19 @@ build-backend = "hatchling.build"
 name = "scoop-python"
 version = "0.1.0.dev0"
 requires-python = ">=3.11"
-description = "Generate Python bindings and native wheels from Scoop C exports"
-dependencies = ["build>=1.2", "hatchling>=1.27", "libclang>=18.1.1"]
+description = "Build Python bindings and native wheels for Scoop libraries"
+dependencies = [
+    "build>=1.2",
+    "hatchling>=1.27",
+    "libclang>=18.1.1",
+    "auditwheel>=6.8.2; sys_platform == 'linux'",
+]
+
+[project.optional-dependencies]
+publish = ["twine>=6"]
 
 [project.scripts]
+scoopy = "scoop_python.cli:main"
 scoop-python = "scoop_python.cli:main"
 
 [project.entry-points.hatch]

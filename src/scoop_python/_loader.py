@@ -29,7 +29,9 @@ class Module:
         if not address:
             raise ImportError(f"Missing Scoop C export {name!r} in {self.path}")
         restype = None if result == "None" else getattr(ct, result)
-        return ct.CFUNCTYPE(restype, *(getattr(ct, arg) for arg in arguments))(address)
+        return ct.CFUNCTYPE(
+            restype, *(getattr(ct, arg) if isinstance(arg, str) else arg for arg in arguments)
+        )(address)
 
 
 def checked(value, kind):

@@ -1,12 +1,12 @@
 # wheel 构建和动态库装载
 
-目标是用户安装后可以在任意工作目录 `import acme_scores`。编译器、sysroot、Rust 读取器、libclang 和构建插件只在构建机上需要。首批以本机构建为准，每个 OS、架构和所承诺的最低系统版本分别出包。
+目标是用户安装后可以在任意工作目录 `import acme_scores`。编译器、sysroot、构建期签名查询工具、libclang 和构建插件只在构建机上需要。首批以本机构建为准，每个 OS、架构和所承诺的最低系统版本分别出包。
 
 ## 同一个构建入口
 
-- `scoop-python build .` 调用 [PEP 517](https://peps.python.org/pep-0517/) 前端 `python -m build --wheel`。用户也可直接用该前端。Python 发行名、版本、最低 Python 版本和依赖取自 `[project]`，Scoop 的坐标和版本取自 `Cone.toml`。前者决定 pip 安装名，`module` 决定 import 名。
+- `scoopy build .` 调用 [PEP 517](https://peps.python.org/pep-0517/) 前端 `python -m build --wheel`。用户也可直接用该前端。Python 发行名、版本、最低 Python 版本和依赖取自 `[project]`，Scoop 的坐标和版本取自 `Cone.toml`。前者决定 pip 安装名，`module` 决定 import 名。
 - `scoop-python` 构建工具包注册名为 `scoop` 的 [Hatchling 构建钩子](https://hatch.pypa.io/latest/plugins/build-hook/reference/)。隔离环境通过 `[build-system].requires` 安装插件及它的构建依赖。优先使用显式配置的 Scoop 驱动，否则查找 `scoop` 并检查动态库能力，继承用户的 `SCOOP_SYSROOT`。如果将来提供 `scoop python` 子命令，按驱动的外部命令安装机制分发并使用 `SCOOP_DRIVER`。普通 pip 安装命令不依赖该机制。
-- `initialize` 运行[绑定生成](BINDINGS.md)，收集原生文件并检查平台。将完整包暂存在项目树外的临时目录，再设置 `build_data["force_include"]` 把它映射为 `acme_scores/`。设置 `pure_python = False` 和明确的 `tag`。项目中使用 `bypass-selection = true`，避免把未生成的包视作缺失输入。暂存目录不能放在项目树的 `stage/acme_scores`，否则后端可能按命名空间包重复收录。
+- `initialize` 运行[绑定生成](BINDINGS.md)，收集原生文件并检查平台。将完整包暂存在项目树外的临时目录，再设置 `build_data["force_include"]` 把它映射为 `acme_scores/`。设置 `pure_python = False` 和明确的 `tag`。项目中使用 `bypass-selection = true`，避免把尚未生成的包视作缺失输入。暂存目录不能放在项目树的 `stage/acme_scores`，否则后端可能按命名空间包重复收录。
 - 由 [Hatchling wheel builder](https://hatch.pypa.io/latest/plugins/builder/wheel/) 生成发行元数据和文件记录。构建失败时不发布半成品。`finalize` 在后端完成读取后清理临时文件，失败时由构建进程收回临时目录。发行前的原生依赖修复工具如产生新 wheel，以修复并通过验收的文件为发布物。
 
 ## 包的内容
@@ -19,7 +19,9 @@ acme_scores/
     __init__.pyi
     py.typed
     _loader.py
-    _async.py                  # only for suspend exports
+    _wire.py                   # ordinary library bindings
+    _bridge.py                 # ordinary library bindings
+    _host.py                   # native event loop bindings
     _native/
         libacme_scores.dylib
         libscoop_runtime.dylib
@@ -39,7 +41,7 @@ acme_scores-0.1.0.dist-info/
 | 目标 | 本地验证及发布限制 |
 | --- | --- |
 | macOS | 使用 `@loader_path` 等相对布局。逐个检查架构及最低系统版本，单架构产物用对应标签。可用 [delocate](https://github.com/matthew-brett/delocate) 收集和修复依赖，改写 Mach-O 后重新签名并验证。 |
-| Linux GNU | 使用 `$ORIGIN` 解析同目录库。本地产物可先标 `linux_aarch64` 或 `linux_x86_64`。对外发布前在目标基线环境构建，使用 [auditwheel](https://github.com/pypa/auditwheel) 检查和修复，检查所有库的版本符号与系统依赖。 |
+| Linux GNU | 使用 `$ORIGIN` 解析同目录库。默认本地构建使用 `linux_aarch64` 或 `linux_x86_64`。`scoopy build --manylinux auto` 及 `scoopy publish` 通过 [auditwheel](https://github.com/pypa/auditwheel) 检查和修复，按真实符号依赖生成标签。可显式传入目标策略，若当前系统库过新，需在较早的目标基线环境重新构建。 |
 
 [平台标签](https://packaging.python.org/en/latest/specifications/platform-compatibility-tags/) 是兼容性承诺。不得将依赖 glibc 2.38 的文件直接改标为更老的 manylinux 基线。按 [PEP 600](https://peps.python.org/pep-0600/) 处理包内非系统库的全局 SONAME 冲突，必要时同步修改文件名、SONAME、引用方和加载器实际查找的名字。再次从最终 wheel 安装验证。不要要求用户设置 `LD_LIBRARY_PATH` 或 `DYLD_LIBRARY_PATH`。
 
@@ -47,7 +49,7 @@ acme_scores-0.1.0.dist-info/
 
 首版每个发行包以一个动态库根为主。生成的加载器按模块文件位置计算原生库绝对路径。先加载包内共享 runtime，再通过其模块 API 打开根，最后绑定 Python 函数。装载发生在普通宿主线程，不在系统动态加载钩子内初始化。导入不创建 asyncio 循环。
 
-1. 在同一 Python 解释器内用共享的模块登记和锁协调生成包的首次初始化。保留实际的 runtime 对象，后续包通过同一个 runtime 请求装载。检测重入并给出错误，不能让装载流程等待自身。首版针对单解释器进程。
+1. 由 Python 导入机制负责同一模块的首次初始化。`_loader.Module` 用 `ctypes.CDLL` 打开包内 runtime 并保留引用。首版针对单解释器进程。
 2. 按 `runtime/include/scoop_modules.h` 声明原型。`scoop_module_load(path, &handle)` 返回 0 时可使用新模块或复用已有模块。它负责启动或增量登记。禁止对同一条路径再调用 `scoop_library_init`。手写单库加载可直接使用后者，但其状态 1 不能证明另一独立根已经登记。
 3. 用 `scoop_module_symbol(handle, c_name)` 查找该模块登记的 C 入口，按生成的 cdecl 原型创建 `ctypes.CFUNCTYPE`。找不到名字时中止发布 Python 接口。所有句柄和函数地址保留到进程退出，不支持卸载或热替换。
 4. 文件缺失、系统装载失败或模块状态异常转成 `ImportError`，附发行名、库路径、失败入口、原生错误或状态。用户无需为初始化问题排查 Python 类型转换。
