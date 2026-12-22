@@ -1,8 +1,8 @@
 # 在原生循环中等待一个借用的 fd 可读
 
-**提案**　在 macOS 和 Linux 的 `scoop.asyncio.host` 包增加一个 `PlatformEventLoop` 扩展。每次调用只等一次可读提示。调用成功、失败或因取消抛出时，本次原生监听一定已经解除。调用方可以在退出后立即关闭描述符。
+`scoop.asyncio` 0.1.6 在 macOS 和 Linux 的 `scoop.asyncio.host` 包提供一个 `PlatformEventLoop` 扩展。每次调用只等一次可读提示。调用成功、失败或因取消抛出时，本次原生监听一定已经解除。调用方可以在退出后立即关闭描述符。
 
-这是[上游缺口 2](GAPS.md) 的设计。两条原生等待路径已通过独立探针，Scoop 公开扩展和 Job 集成仍待实现。以下文件相对于 `scoop-base-cones/src/scoop.asyncio/`，基线为 `d5148ddabd96`。
+公开扩展和 Job 取消在两平台均已实现。以下文件相对于 `scoop-base-cones/src/scoop.asyncio/`。
 
 ## API 和适用范围
 
@@ -19,7 +19,7 @@ public suspend fun PlatformEventLoop.waitReadable(fd: Int): Unit
 | 失败 | 负 fd 抛 `IllegalArgumentException`。循环错误、缺少活动 Job 与其他 I/O 一致。后端报告的注册和等待失败转成带原生错误域与错误码的 `PlatformException`。已关闭或被并发替换的正数 fd 违反借用前提，无法通过一次检查消除该竞态。 |
 | 取消 | 所属 Job 请求取消。若取消先选中，等后端不再接触该 fd 后抛 `CancellationException`。完成先选中则保留该结果。任何路径都只恢复一次。 |
 
-首个消费者是单线程 Python 宿主。它保存具体的 `PlatformEventLoop`，再给业务代码绑定静态类型为 `EventLoop` 的服务。仅有 `currentEventLoop()` 时需要确认实际类型和 owner 线程。多 worker 的 `AsyncRuntime` 不提供本提案的扩展，不为 Windows、iOS、HMOS 或外部 EventLoop 增加无法履行的接口。普通任务树仍不依赖 fd。
+首个消费者是单线程 Python 宿主。它保存具体的 `PlatformEventLoop`，再给业务代码绑定静态类型为 `EventLoop` 的服务。仅有 `currentEventLoop()` 时需要确认实际类型和 owner 线程。多 worker 的 `AsyncRuntime` 不提供该扩展，不为 Windows、iOS、HMOS 或外部 EventLoop 增加无法履行的接口。普通任务树仍不依赖 fd。
 
 ## 为什么一个 fd 足够作为首选方案
 
@@ -44,7 +44,11 @@ Python 继续管理原有 socket、管道、读写兴趣和线程间通知。桥
 
 **macOS 的额外唤醒**　在保留读监听、每次读空一个字节后立即重新等待的测试中，100 轮各多收到一次提示，随后 Python 的零超时查询返回空集合。再挂起后连续 200 ms 空闲观察未见反复唤醒。Linux 同一测试中没有额外提示。这是本组实验的观察值，不能把次数写死。宿主应允许空的一轮，重新检查就绪工作和截止时间后再等待。不要依照外层提示直接调用 Python 的 socket 回调，也不要在正常步骤之外取走 selector 的事件。
 
-本次由测试程序调度原生请求。Scoop 的 `CallbackOperation`、Job 取消、Context 和 wheel 内的完整调用仍需集成验收。
+上述原生实验由测试程序调度请求。基础库另有测试覆盖操作登记、Job 取消和外部 Cone 调用。
+
+## 通过 wheel 调用公开接口
+
+[selector 示例](../examples/selector/) 用 `scoop-python` 从 C 导出生成绑定。已在 macOS arm64 的 Python 3.12 至 3.15 和 Linux x86-64 的 Python 3.14 中运行。验证定时取消后继续借用同一 selector、响应 `loop.sock_recv` 与 `loop.call_soon_threadsafe`，以及按主机名连接本机监听端。Python 用显式步骤推进循环，完整异步会话仍需实现。
 
 ## 在现有操作上实现
 

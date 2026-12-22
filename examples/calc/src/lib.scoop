@@ -1,0 +1,16 @@
+package dev.example
+
+@Export(abi = "c", name = "add")
+public fun add(a: Int, b: Int): Int = a + b
+
+@Export(abi = "c", name = "is_positive")
+public fun isPositive(value: Long): Boolean = value > 0L
+
+@Export(abi = "c", name = "scale")
+public fun scale(value: Double): Double = value * 0.5
+
+@Export(abi = "c", name = "invert")
+public fun invert(value: Boolean): Boolean = !value
+
+@Export(abi = "c", name = "nothing")
+public fun nothing() {}

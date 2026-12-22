@@ -1,0 +1,50 @@
+package dev.example
+
+import scoop.asyncio.connectTcp
+import scoop.asyncio.eventLoop
+import scoop.asyncio.host.waitReadable
+import scoop.platform.system.OsString
+import scoop.time.Duration
+
+// The caller keeps the selector and its descriptor alive until the call returns.
+@Export(abi = "c", name = "wait_ready")
+public fun waitReady(fd: Int, duration: Long): Int {
+    val loop = eventLoop()
+    return try {
+        loop
+            .run<Int> {
+                val watch = this
+                    .async<Int> {
+                        @Unsafe {
+                            loop.waitReadable(fd)
+                        }
+                        1
+                    }
+                val timer = loop.schedule(Duration.milliseconds(duration)) { _ -> watch.cancel() }
+                try {
+                    watch.await()
+                } catch (_: CancellationException) {
+                    0
+                } finally {
+                    timer.dispose()
+                }
+            }
+    } catch (_: Throwable) {
+        -1
+    }
+}
+
+@Export(abi = "c", name = "connect_local")
+public fun connectLocal(port: Int): Boolean {
+    val loop = eventLoop()
+    return try {
+        loop
+            .run<Boolean> {
+                val stream = loop.connectTcp(OsString.fromString("localhost"), port)
+                stream.close()
+                true
+            }
+    } catch (_: Throwable) {
+        false
+    }
+}

@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling>=1.27", "scoop-python"]
+build-backend = "hatchling.build"
+
+[project]
+name = "scoop-example-calc"
+version = "0.1.0"
+requires-python = ">=3.11"
+
+[tool.hatch.build.targets.wheel]
+bypass-selection = true
+
+[tool.hatch.build.targets.wheel.hooks.scoop]
+cone = "."
+module = "scoop_calc"
+exports = ["add", "is_positive", "scale", "invert", "nothing"]

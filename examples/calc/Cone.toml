@@ -1,0 +1,7 @@
+schema = 1
+
+[cone]
+group = "dev.example"
+name = "calc"
+version = "0.1.0"
+kind = "dynamic-library"

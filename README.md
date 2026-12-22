@@ -2,7 +2,37 @@
 
 把 Scoop 库构建成可用 `pip` 安装的 Python 包。库作者维护一份 Scoop 声明，Python 用户用 `import`、普通函数和 `await` 调用，也可以把自己的 `async def` 交给 Scoop 协程。
 
-**当前是设计稿。** 本仓库尚未实现命令、构建插件或异步桥。以下项目名、命令和配置描述拟交付的接口。已用手写桥验证离线安装和双向异步调度，实验范围见[实施与验收](docs/PLAN.md)。完整 I/O 的两处上游需求见 [Scoop 侧缺口](docs/GAPS.md)。
+**当前可用**　已有 `dynamic-library` 的具名 C 导出可以自动生成 Python 函数、类型存根和本机 wheel。支持定宽整数、布尔值、单精度与双精度浮点数、无返回值。普通 `library` 的自动入口和双向异步仍在设计阶段，见[实施与验收](docs/PLAN.md)。
+
+## 运行第一个例子
+
+在仓库根目录使用 Python 3.11 或更新版本、Scoop 0.1.6 和 Clang。macOS 还需 Xcode 命令行工具，Linux GNU 需 readelf。工具包暂未发布，以下命令从本机项目安装。
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+scoop-python build examples/calc --no-isolation -o dist
+python -m pip install --no-index dist/scoop_example_calc-*.whl
+python -c 'from scoop_calc import add; print(add(19, 23))'
+python -m unittest discover -s tests
+```
+
+[示例配置](examples/calc/pyproject.toml) 里的 `exports` 填写 [Scoop 源码](examples/calc/src/lib.scoop) 的 C 导出名。换成自己的动态库时还要设置 `module` 和发行信息。也可用 `python -m build --wheel --no-isolation examples/calc`。如果使用隔离构建，需要先让构建环境能从本地 wheel 目录或索引找到 `scoop-python`。
+
+安装生成的 wheel 后，Python 运行环境只需要标准库和目标平台的系统库。Linux 的本地标签为 `linux_x86_64` 或 `linux_aarch64`，未经 manylinux 兼容性验证。
+
+## 验证原生事件循环与 Python 的配合
+
+[selector 示例](examples/selector/) 用两个同步导出验证 `scoop.asyncio` 0.1.6 的扩展。Python 持有 selector，在每次等待期间保持 fd 有效。Scoop 定时取消一次等待，再等待 Python 的 socket 和跨线程通知。第二项检查让 Scoop 通过主机名连接 Python 的本地 TCP 监听端。
+
+```sh
+scoop-python build examples/selector --no-isolation -o dist
+python -m pip install --no-index dist/scoop_selector_probe-*.whl
+python -I examples/selector/check.py
+```
+
+示例仅用于验证。它为每次等待创建一个原生循环，在 Python 循环的两个步骤之间同步调用。不要在正在运行的 asyncio 任务中直接调用阻塞等待。下文描述后续的普通库和双向异步接口。
 
 ## Python 用户看到的接口
 
@@ -122,7 +152,7 @@ python -c 'from acme_scores import add; print(add(19, 23))'
 | [Python 提供 I/O](docs/IO.md) | 如何实现 EventLoop 适配器，何时使用原生 attach |
 | [Scoop 驱动 asyncio](docs/SCOOP-HOST.md) | 谁执行 Python 的 Task，如何接入定时器和任意 socket |
 | [Scoop 侧缺口](docs/GAPS.md) | 哪些需要上游配合、影响哪条路径、如何验证 |
-| [主机名连接的默认实现](docs/TCP-CONNECT.md) | 外部 EventLoop 如何复用双栈竞速、截止时间和连接清理 |
+| [主机名连接扩展](docs/TCP-CONNECT.md) | 外部 EventLoop 如何复用双栈竞速、截止时间和连接清理 |
 | [原生循环等待 fd 可读](docs/WAIT-READABLE.md) | 如何安全借用 Python selector 的 fd，如何将等待与定时器组合 |
 | [实施与验收](docs/PLAN.md) | 已有证据、先验证的风险、交付顺序和验收场景 |
 

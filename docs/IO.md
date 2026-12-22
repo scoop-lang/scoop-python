@@ -30,7 +30,7 @@ Scoop 发起请求后挂起，Python 通过与异步回调相同的通知机制�
 | `executor`、`sleep`、`schedule` | 同一执行器，使用 `loop.time()` 和 `call_at` | 拒绝负时长，零时长也排队。按相对时差换算，触发时复核截止时间。 |
 | `resolve` | `loop.getaddrinfo` | 保留地址族、端口、IPv6 scope id 与 DNS 错误域，按 Scoop 语义去重和排序。 |
 | `connectTcp(address)`、`listenTcp` | 非阻塞 socket，`sock_connect`、`sock_accept`，就绪后单次 `recv` 或 `send` | 读写可独立进行，支持短读、短写、EOF、半关闭。可写通知后仍可能需要再次等待。 |
-| `connectTcp(host, port, options)` | 继承拟议的 [EventLoop 默认方法](TCP-CONNECT.md)，只把解析、按地址连接和相对等待交给 Python | 保留双栈竞速、超时、并发上限、追踪和失败列表。 |
+| `connectTcp(host, port, options)` | 导入 [EventLoop 扩展函数](TCP-CONNECT.md)，只把解析、按地址连接和相对等待交给 Python | 保留双栈竞速、超时、并发上限、追踪和失败列表。 |
 | `bindUdp` | `sendto` 和能返回截断标志的 `recvmsg` | 每次处理一份报文，保留来源、截断标志和零长度报文。 |
 | `openFile`、`metadata`、`openDirectory` | 在线程池运行 `os.open`、`stat`、`scandir` 等操作 | 还原打开选项、权限、文件位置、截断、同步数据和元数据、目录游标及关闭。 |
 | `moveFile`、`deleteFile`、`createDirectories`、`createTempFile` | 平台文件操作和独占临时文件创建 | 保留不覆盖、umask、链接处理、原始路径字节和取消时对未交付文件的清理。需要原子不覆盖时使用平台原语。 |

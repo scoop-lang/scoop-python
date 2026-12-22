@@ -1,0 +1,12 @@
+schema = 1
+
+[cone]
+group = "dev.example"
+name = "selector-probe"
+version = "0.1.0"
+kind = "dynamic-library"
+
+[dependencies]
+"scoop:scoop.std" = "0.1.0"
+"scoop:scoop.platform" = "0.1.1"
+"scoop:scoop.asyncio" = "0.1.6"

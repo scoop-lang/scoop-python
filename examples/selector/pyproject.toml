@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling>=1.27", "scoop-python"]
+build-backend = "hatchling.build"
+
+[project]
+name = "scoop-selector-probe"
+version = "0.1.0"
+requires-python = ">=3.11"
+
+[tool.hatch.build.targets.wheel]
+bypass-selection = true
+
+[tool.hatch.build.targets.wheel.hooks.scoop]
+cone = "."
+module = "selector_probe"
+exports = ["wait_ready", "connect_local"]
