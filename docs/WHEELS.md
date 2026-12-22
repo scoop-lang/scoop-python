@@ -1,0 +1,71 @@
+# wheel 构建和动态库装载
+
+目标是用户安装后可以在任意工作目录 `import acme_scores`。编译器、sysroot、Rust 读取器、libclang 和构建插件只在构建机上需要。首批以本机构建为准，每个 OS、架构和所承诺的最低系统版本分别出包。
+
+## 同一个构建入口
+
+- `scoop-python build .` 调用 [PEP 517](https://peps.python.org/pep-0517/) 前端 `python -m build --wheel`。用户也可直接用该前端。Python 发行名、版本、最低 Python 版本和依赖取自 `[project]`，Scoop 的坐标和版本取自 `Cone.toml`。前者决定 pip 安装名，`module` 决定 import 名。
+- `scoop-python` 构建工具包注册名为 `scoop` 的 [Hatchling 构建钩子](https://hatch.pypa.io/latest/plugins/build-hook/reference/)。隔离环境通过 `[build-system].requires` 安装插件及它的构建依赖。优先使用显式配置的 Scoop 驱动，否则查找 `scoop` 并检查动态库能力，继承用户的 `SCOOP_SYSROOT`。如果将来提供 `scoop python` 子命令，按驱动的外部命令安装机制分发并使用 `SCOOP_DRIVER`。普通 pip 安装命令不依赖该机制。
+- `initialize` 运行[绑定生成](BINDINGS.md)，收集原生文件并检查平台。将完整包暂存在项目树外的临时目录，再设置 `build_data["force_include"]` 把它映射为 `acme_scores/`。设置 `pure_python = False` 和明确的 `tag`。项目中使用 `bypass-selection = true`，避免把未生成的包视作缺失输入。暂存目录不能放在项目树的 `stage/acme_scores`，否则后端可能按命名空间包重复收录。
+- 由 [Hatchling wheel builder](https://hatch.pypa.io/latest/plugins/builder/wheel/) 生成发行元数据和文件记录。构建失败时不发布半成品。`finalize` 在后端完成读取后清理临时文件，失败时由构建进程收回临时目录。发行前的原生依赖修复工具如产生新 wheel，以修复并通过验收的文件为发布物。
+
+## 包的内容
+
+以 macOS arm64 为例，包名为 `acme_scores-0.1.0-py3-none-macosx_15_0_arm64.whl`。这里的最低系统版本来自探针产物，真实项目按所带库共同支持的版本填写。
+
+```text
+acme_scores/
+    __init__.py
+    __init__.pyi
+    py.typed
+    _loader.py
+    _async.py                  # only for suspend exports
+    _native/
+        libacme_scores.dylib
+        libscoop_runtime.dylib
+        ...                    # required shared libraries
+acme_scores-0.1.0.dist-info/
+    METADATA
+    WHEEL
+    RECORD
+```
+
+包内带 [类型存根与 py.typed](https://typing.python.org/en/latest/spec/distributing.html) 以及需要随附的许可文件。原生文件位于可解析的实际安装路径上，按 [wheel 规范](https://packaging.python.org/en/latest/specifications/binary-distribution-format/) 设置 `Root-Is-Purelib: false`，安装到 platlib。只使用 Python 标准库 ctypes 调用 C ABI 时，`none` 表示不依赖某个 CPython 扩展 ABI。平台标签仍必须匹配二进制，不能使用 `any`。将来若加入 CPython 原生扩展，按其实际 ABI 重新选择标签。
+
+### 原生依赖
+
+从动态库根和 Scoop runtime 出发，递归读取 Mach-O 加载命令或 ELF 的 `DT_NEEDED`，保留实际使用的 Scoop 动态依赖和允许随附的非系统依赖。`native_outputs` 不能当作完整部署清单。每个 runtime 和公共提供方只收一份，无法解析、名字冲突或架构混用时报告具体依赖链。`.slib`、`.h`、锁文件、源码和构建缓存不进入运行包。
+
+| 目标 | 本地验证及发布限制 |
+| --- | --- |
+| macOS | 使用 `@loader_path` 等相对布局。逐个检查架构及最低系统版本，单架构产物用对应标签。可用 [delocate](https://github.com/matthew-brett/delocate) 收集和修复依赖，改写 Mach-O 后重新签名并验证。 |
+| Linux GNU | 使用 `$ORIGIN` 解析同目录库。本地产物可先标 `linux_aarch64` 或 `linux_x86_64`。对外发布前在目标基线环境构建，使用 [auditwheel](https://github.com/pypa/auditwheel) 检查和修复，检查所有库的版本符号与系统依赖。 |
+
+[平台标签](https://packaging.python.org/en/latest/specifications/platform-compatibility-tags/) 是兼容性承诺。不得将依赖 glibc 2.38 的文件直接改标为更老的 manylinux 基线。按 [PEP 600](https://peps.python.org/pep-0600/) 处理包内非系统库的全局 SONAME 冲突，必要时同步修改文件名、SONAME、引用方和加载器实际查找的名字。再次从最终 wheel 安装验证。不要要求用户设置 `LD_LIBRARY_PATH` 或 `DYLD_LIBRARY_PATH`。
+
+## import 做什么
+
+首版每个发行包以一个动态库根为主。生成的加载器按模块文件位置计算原生库绝对路径。先加载包内共享 runtime，再通过其模块 API 打开根，最后绑定 Python 函数。装载发生在普通宿主线程，不在系统动态加载钩子内初始化。导入不创建 asyncio 循环。
+
+1. 在同一 Python 解释器内用共享的模块登记和锁协调生成包的首次初始化。保留实际的 runtime 对象，后续包通过同一个 runtime 请求装载。检测重入并给出错误，不能让装载流程等待自身。首版针对单解释器进程。
+2. 按 `runtime/include/scoop_modules.h` 声明原型。`scoop_module_load(path, &handle)` 返回 0 时可使用新模块或复用已有模块。它负责启动或增量登记。禁止对同一条路径再调用 `scoop_library_init`。手写单库加载可直接使用后者，但其状态 1 不能证明另一独立根已经登记。
+3. 用 `scoop_module_symbol(handle, c_name)` 查找该模块登记的 C 入口，按生成的 cdecl 原型创建 `ctypes.CFUNCTYPE`。找不到名字时中止发布 Python 接口。所有句柄和函数地址保留到进程退出，不支持卸载或热替换。
+4. 文件缺失、系统装载失败或模块状态异常转成 `ImportError`，附发行名、库路径、失败入口、原生错误或状态。用户无需为初始化问题排查 Python 类型转换。
+
+| 模块状态 | 含义 |
+| --- | --- |
+| 0 | 成功或复用 |
+| 2 | 并发或重入装载，当前忙 |
+| 3 | 初始化失败 |
+| 4 | 路径或参数不合法 |
+| 5 | 原生库打开失败 |
+| 6 | 模块描述或共享 runtime 不兼容 |
+| 7 | 提供方或类型身份冲突 |
+
+## 多个 wheel 同时导入
+
+相互调用或共享 Scoop 对象的多个库，先在构建时归并到一个发行包，同一运行时和公共依赖只带一份。跨包加载须让所有根实际解析到同一 runtime 和相同的公共提供方。即便版本号相同，两份私有拷贝也可能违反该约束。全局唯一 SONAME 解决原生名字冲突，不能替代共享同一个堆。
+
+首版不保证两个独立自包含 wheel 能在同一进程组合。遇到 6 或 7 时明确失败，禁止静默另起 runtime 或跨堆传句柄。若以后需要单独发包，优先验证独立的共享 runtime 发行包以及公共依赖放置方式。跨进程使用优先在新进程内重新 import，避免继承已运行的异步会话。
+
+Scoop 依据为 `docs/specs/SCOOP-IMPL-SPEC.md` 动态库发布约定、`docs/specs/SCOOP-RUNTIME-SPEC.md` §2.8 和 `runtime/include/scoop_modules.h`。
