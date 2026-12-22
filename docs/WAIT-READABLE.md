@@ -2,7 +2,7 @@
 
 **提案**　在 macOS 和 Linux 的 `scoop.asyncio.host` 包增加一个 `PlatformEventLoop` 扩展。每次调用只等一次可读提示。调用成功、失败或因取消抛出时，本次原生监听一定已经解除。调用方可以在退出后立即关闭描述符。
 
-这是[上游缺口 2](GAPS.md) 的设计，尚未实施。以下文件相对于 `scoop-base-cones/src/scoop.asyncio/`，基线为 `d5148ddabd96`。
+这是[上游缺口 2](GAPS.md) 的设计。两条原生等待路径已通过独立探针，Scoop 公开扩展和 Job 集成仍待实现。以下文件相对于 `scoop-base-cones/src/scoop.asyncio/`，基线为 `d5148ddabd96`。
 
 ## API 和适用范围
 
@@ -25,7 +25,26 @@ public suspend fun PlatformEventLoop.waitReadable(fd: Int): Unit
 
 Python 继续管理原有 socket、管道、读写兴趣和线程间通知。桥保留传给 `SelectorEventLoop` 的 selector，通过 [KqueueSelector](https://docs.python.org/3/library/selectors.html#selectors.KqueueSelector) 或 [EpollSelector](https://docs.python.org/3/library/selectors.html#selectors.EpollSelector) 的 `fileno()` 借用聚合描述符。即使 Python 只关心某个 socket **可写**，也只需等聚合描述符**可读**。Scoop 被唤醒后，Python 自己以零超时取出具体事件。
 
-[epoll(7)](https://man7.org/linux/man-pages/man7/epoll.7.html) 说明了 epoll fd 的可读条件，Apple 的 [XNU kqueue 实现](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_event.c) 也有嵌套读监听逻辑。[此前实验](PLAN.md) 只验证了外层 kqueue 和 epoll。以下两条原生路径都要实测才能确认可用于 Python。
+[epoll(7)](https://man7.org/linux/man-pages/man7/epoll.7.html) 说明了 epoll fd 的可读条件，Apple 的 [XNU kqueue 实现](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_event.c) 也有嵌套读监听逻辑。
+
+## 原生后端实测
+
+**结论**　两个平台都可以直接监听 Python selector 的聚合 fd。保留单次可读等待，现阶段无需接管 Python 的每个 socket。
+
+| 测试环境 | 实际等待路径 | 结果 |
+| --- | --- | --- |
+| macOS 27.3 arm64，CPython 3.12.15、3.13.15、3.14.11、3.15.3 | `scoop_io_wait_fd` 创建 Dispatch 读事件源，监听 `KqueueSelector.fileno()` | 四个版本均通过 |
+| Ubuntu 26.04.1 x86-64，内核 7.0.0-48-generic，CPython 3.14.4 | 项目随附的 liburing 2.15 提交单次 `POLL_ADD(POLLIN)`，监听 `EpollSelector.fileno()` | 通过 |
+
+探针在仓库外编译现有的原生循环、请求、计时器和完成批次源码，只补充单次读监听及测试入口。阻塞等待由 `scoop_io_loop_poll` 处理。Python 持有传给 `asyncio.SelectorEventLoop` 的 selector，只在[单步推进](SCOOP-HOST.md)时以零超时查询。探针没有对 Python 的 fd 另做外层 select 或 poll。
+
+每个环境均覆盖了预先就绪、安装后到达、部分读取后再次等待、对端关闭以及两个 selector 之间的隔离。把发送缓冲区写满再腾出空间时，外层收到可读提示，内层只报告可写。每组还通过了 100 次连续读取、100 次跨线程通知、500 次数据与取消竞争，以及 500 次空闲等待取消后立即关闭。后者连续 499 次复用了相同 fd 数字，未观察到重复或迟到的完成事件。原生循环最终回到 idle 并正常销毁。
+
+独立的本机 TCP 测试用 `asyncio.start_server` 接受连接，逐条读入、`await asyncio.sleep(...)` 再回写。每个环境完成 50 次往返，实际经过了 fd 唤醒和原生定时器唤醒两条路径。
+
+**macOS 的额外唤醒**　在保留读监听、每次读空一个字节后立即重新等待的测试中，100 轮各多收到一次提示，随后 Python 的零超时查询返回空集合。再挂起后连续 200 ms 空闲观察未见反复唤醒。Linux 同一测试中没有额外提示。这是本组实验的观察值，不能把次数写死。宿主应允许空的一轮，重新检查就绪工作和截止时间后再等待。不要依照外层提示直接调用 Python 的 socket 回调，也不要在正常步骤之外取走 selector 的事件。
+
+本次由测试程序调度原生请求。Scoop 的 `CallbackOperation`、Job 取消、Context 和 wheel 内的完整调用仍需集成验收。
 
 ## 在现有操作上实现
 
@@ -74,4 +93,4 @@ Python 继续管理原有 socket、管道、读写兴趣和线程间通知。桥
 | 4 | 扩展 `test-platform/linux/ring.scoop` 与 macOS 对应原生测试 | 覆盖目标和取消完成的两种顺序、提交队列压力、Dispatch 已在执行的 handler 以及安装失败。使用同步通知控制先后顺序。 |
 | 5 | 从另一个 Cone 调用公开扩展，再由 `scoop-python` 跑标准 asyncio 的本地 TCP 往返 | Python 计时器先到、socket 先到、两者同时到、线程回复、重复创建和关闭都能完成。无用户工作时不周期轮询。 |
 
-第一步是平台可行性判断。若某个后端无法可靠观察聚合 fd，先记录该平台的具体限制，再决定是否需要逐 fd 的读写监听。当前提案不扩大到通用 selector。
+独立探针已验证平台可行性。上表用于实现后的回归，尤其要补足托管取消与原生完成的衔接、后端失败路径和跨 Cone 调用。

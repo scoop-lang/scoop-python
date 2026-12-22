@@ -1,6 +1,6 @@
 # 实施顺序和验收
 
-当前仓库只交付设计。下列实验用一次性的手写 Scoop 和 Python 代码验证关键接口。没有发布 `scoop-python`、构建插件或业务 wheel，没有改动编译器和基础库。
+当前仓库只交付设计。下列实验用仓库外的 Scoop、C 和 Python 探针验证关键接口。没有发布 `scoop-python`、构建插件或业务 wheel，没有改动编译器和基础库。
 
 ## 已经验证了什么
 
@@ -14,7 +14,7 @@
 | 取消与迟到回复 | 在挂起后先 `Job.cancel()`，紧跟的 `tryResume` 返回 false，根报告取消。各轮低层完成计数为 3，活动登记归零。 | 验证底层取消选择。Python 任务的取消确认、重复取消和阻塞资源回收仍需组合测试。 |
 | 反向单步 | Python 3.11 至 3.15 使用 `stop()` 后 `run_forever()`，`await asyncio.sleep(0)` 后续工作留到下一轮，能处理到期计时器和外线程通知。 | 3.11 在 Linux arm64 容器，其余在 macOS arm64。单步使用标准库循环。 |
 | Scoop 原生循环推进 Python | macOS 上用 `eventLoop().run` 执行另一个 Scoop 定时子任务，并在 owner 线程回调 Python。客体依次进入、让出、等待 12 毫秒计时器并返回 21。Scoop 子任务返回 21，合计 42。在 Python 3.12 至 3.15 通过。 | 宿主按单个 Python 计时器请求执行 `yieldCoroutine` 或 `sleep`。未实现通知与计时器的任意竞争、完整关闭或 socket 集成。 |
-| 聚合描述符 | 将 Python selector 的 `fileno()` 注册给外层 selector。macOS 的 kqueue 和 Linux 的 epoll 都收到了 socketpair 数据及 `call_soon_threadsafe` 通知，处理后回到空闲。 | 两端均为 Python selector。尚未在 Scoop 原生后端做这种等待。 |
+| [聚合描述符](WAIT-READABLE.md#原生后端实测) | macOS Dispatch 和 Linux io_uring 直接等待 Python kqueue 和 epoll。读写、跨线程唤醒、取消后复用 fd 和 50 次带计时器的 TCP 往返均通过。 | 使用现有 C 后端和仓库外单次监听探针。macOS 读空后重新等待时可能额外唤醒，本轮查询可为空。未接入 Scoop Job 和公开扩展。 |
 
 同步装载还单独覆盖过 macOS 和 Linux arm64。一个 Linux 样本依赖 glibc 2.38，在 2.36 上加载失败，在 2.43 上成功。原生测试也见过 runtime 不兼容返回 6 和初始化失败返回 3。这些是特定样本的结果，不能外推成整个工具链的系统要求。
 
@@ -27,7 +27,7 @@
 | 3 | Python 驱动任务树，双向等待 | 直接运行 README 示例。覆盖多个根、并发子任务、yield、阻塞任务、Python 回调同步及异步失败、反向再次调用、取消和关闭。本阶段不依赖原生 EventLoop。 |
 | 4 | 沿用原生 I/O | `attach` 接入现有 Python 循环。测试注册失败、关闭时尚未开始的请求、ready 栈内关闭、撤销通知完成顺序、真实 TCP 和定时器。 |
 | 5 | Python 实现 Scoop EventLoop | 与原生实现跑相同的资源行为测试。先处理[主机名连接缺口](TCP-CONNECT.md)，再交付完整桌面服务，覆盖短写、EOF、UDP 截断、文件取消、TTY 和 PTY 回收。 |
-| 6 | Scoop 拥有主循环 | 先交付就绪工作、计时器、跨线程唤醒和双向等待。另行验证[聚合描述符等待](WAIT-READABLE.md)，然后用标准 asyncio socket、管道与本地 TCP 客户端验证网络兼容性。 |
+| 6 | Scoop 拥有主循环 | 先交付就绪工作、计时器、跨线程唤醒和双向等待。接入[聚合描述符等待](WAIT-READABLE.md)的公开挂起入口，然后用标准 asyncio socket、管道与本地 TCP 客户端验证网络兼容性。 |
 
 第 5 和第 6 项的上游验证可以各自开展。反向循环不依赖 PythonEventLoop 的实现。若产品优先需要 Scoop 宿主，可在第 3 项共用的回调协议完成后先做第 6 项。
 

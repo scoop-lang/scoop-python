@@ -65,7 +65,7 @@ while guest still needs work:
 - 以 `loop.time()` 计算相对时长，跨时钟传差值。由宿主协程在活动 Job 下调用 `EventLoop.schedule`。计时器回调只通知宿主，宿主重新读取时钟，Python 自己选择到期回调。提前撤销可能导致一次多余唤醒，但不能重复执行回调。
 - 仅通过公开接口能否观察到所有需继续推进的工作要逐版验证，特别是 Task 工厂、跨线程提交、异步生成器、异常处理器和执行器完成。首批只承诺经过验证的标准库循环，第三方循环与 Python 信号、子进程能力单独测试。
 
-## I/O 优先尝试只监听一个描述符
+## I/O 只监听一个聚合描述符
 
 macOS 的 [KqueueSelector](https://docs.python.org/3/library/selectors.html#selectors.KqueueSelector) 和 Linux 的 [EpollSelector](https://docs.python.org/3/library/selectors.html#selectors.EpollSelector) 公开 `fileno()`。先让 Python 保留 socket、管道、读写兴趣及内部唤醒通道，再由 Scoop 等待这个聚合描述符**可读**。可读时回到上面的 step，具体是哪个 socket 可读或可写仍由 Python 查询。桥不需要逐个截获 `add_reader` 和 `add_writer`。
 
@@ -81,7 +81,7 @@ Python sockets / cross-thread wake
 
 拟使用 [PlatformEventLoop.waitReadable(fd)](WAIT-READABLE.md)。空闲时单独启动一个等待 fd 的子任务，最近的 Python 计时器到期就取消这个子任务。无论谁先到，等该轮作用域退出、后端不再使用借来的 fd 后再推进 Python。一次通知可能已经失效，允许空步骤，随后重新等待即可。
 
-[最小实验](PLAN.md) 已验证另一层 kqueue 或 epoll 可以通过聚合描述符观察 socket 和跨线程唤醒。Scoop 的实际原生后端仍需单独验证，尤其是 Linux 的 io_uring。现有 `EventLoopHost.watch` 让宿主监听 Scoop，无法直接承担此处职责。
+[原生后端实测](WAIT-READABLE.md#原生后端实测) 已验证 Dispatch 和 io_uring 都能直接等待对应的聚合 fd。macOS 上读空后重新监听可能多唤醒一次。即使本轮查询没有事件，也照常返回宿主并重新判断是否等待。现有 `EventLoopHost.watch` 让宿主监听 Scoop，方向相反。
 
 如果目标后端无法可靠监听聚合描述符，再评估实现 [`selectors.BaseSelector`](https://docs.python.org/3/library/selectors.html#selectors.BaseSelector)。此时将 `register/modify/unregister` 的读写兴趣交给 Scoop，`select(0)` 只交付收集好的就绪事件。需要处理错误和挂断、同步撤销、fd 复用与迟到事件，成本更高。缺少监听能力的早期阶段只承诺 Python 就绪工作、计时器及显式的 Scoop I/O 代理，不宣称普通 asyncio 网络库已兼容。
 
