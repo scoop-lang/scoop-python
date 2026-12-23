@@ -74,12 +74,21 @@ def _parser():
         if name in ("build", "sdist", "publish"):
             command.add_argument("-o", "--outdir", type=Path)
         if name in ("build", "publish"):
-            command.add_argument(
+            policy = command.add_mutually_exclusive_group()
+            policy.add_argument(
                 "--manylinux",
                 metavar="POLICY",
-                default="auto" if name == "publish" and sys.platform == "linux" else None,
                 help="audit and repair a Linux wheel for auto or a specific manylinux tag",
             )
+            if name == "publish" and sys.platform == "linux":
+                policy.add_argument(
+                    "--no-manylinux",
+                    dest="manylinux",
+                    action="store_const",
+                    const=None,
+                    help="keep the native Linux wheel and its system library dependencies",
+                )
+                command.set_defaults(manylinux="auto")
         if name in ("develop", "test"):
             command.add_argument("-i", "--python", help="Python executable")
         if name == "publish":

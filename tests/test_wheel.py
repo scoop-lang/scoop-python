@@ -11,13 +11,45 @@ from pathlib import Path
 CALC = Path(__file__).resolve().parents[1] / "examples" / "calc"
 
 
+def copy_calc(work):
+    return shutil.copytree(
+        CALC, work / "project", ignore=shutil.ignore_patterns("target", "dist", "Cone.lock")
+    )
+
+
 class WheelTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "Linux wheel policies")
+    def test_publish_native_wheel_from_sdist(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            project = copy_calc(work)
+            command = ["scoopy", "publish", project, "--dry-run", "--no-manylinux", "-o", work]
+            report = subprocess.check_output(command, text=True, cwd=work)
+            [source] = work.glob("*.tar.gz")
+            [wheel] = work.glob("*.whl")
+            self.assertIn(f"Would upload {source}", report)
+            self.assertIn(f"Would upload {wheel}", report)
+            tag = f"py3-none-linux_{platform.machine()}"
+            self.assertTrue(wheel.name.endswith(f"-{tag}.whl"))
+            with zipfile.ZipFile(wheel) as archive:
+                [metadata] = [n for n in archive.namelist() if n.endswith(".dist-info/WHEEL")]
+                self.assertIn(f"Tag: {tag}".encode(), archive.read(metadata).splitlines())
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux wheel policies")
+    def test_publish_rejects_conflicting_linux_policies(self):
+        result = subprocess.run(
+            ["scoopy", "publish", "--dry-run", "--manylinux", "auto", "--no-manylinux"],
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--no-manylinux", result.stderr)
+        self.assertIn("--manylinux", result.stderr)
+
     def test_native_wheel(self):
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)
-            project = shutil.copytree(
-                CALC, work / "project", ignore=shutil.ignore_patterns("target", "dist", "Cone.lock")
-            )
+            project = copy_calc(work)
             subprocess.run(
                 ["scoop-python", "build", project, "--no-isolation", "-o", work],
                 check=True,

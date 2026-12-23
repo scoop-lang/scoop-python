@@ -41,13 +41,34 @@ acme_scores-0.1.0.dist-info/
 | 目标 | 本地验证及发布限制 |
 | --- | --- |
 | macOS | 使用 `@loader_path` 等相对布局。逐个检查架构及最低系统版本，单架构产物用对应标签。可用 [delocate](https://github.com/matthew-brett/delocate) 收集和修复依赖，改写 Mach-O 后重新签名并验证。 |
-| Linux GNU | 默认构建本机 `linux_aarch64` 或 `linux_x86_64` wheel，使用 `$ORIGIN` 解析同目录库。安装环境需要提供相应的系统动态库。`scoopy build --manylinux auto` 及 `scoopy publish` 仍通过 [auditwheel](https://github.com/pypa/auditwheel) 检查和修复，按真实符号依赖生成标签。可显式传入目标策略，若当前系统库过新，需在较早的目标基线环境重新构建。 |
+| Linux GNU | 默认构建本机 `linux_aarch64` 或 `linux_x86_64` wheel，使用 `$ORIGIN` 解析同目录库。安装环境需要提供相应的系统动态库。`scoopy build --manylinux auto` 及默认的 `scoopy publish` 通过 [auditwheel](https://github.com/pypa/auditwheel) 检查和修复，按真实符号依赖生成标签。可显式传入目标策略，若当前系统库过新，需在较早的目标基线环境重新构建。 |
 
 Linux 构建时静态读取 ELF。每个 `DT_NEEDED` 必须是文件名。优先收集输出目录里的同名文件，并递归检查它的依赖。引用同目录文件时，调用方需要 `$ORIGIN` 或 `${ORIGIN}`。不接受额外的 RPATH 或 RUNPATH，避免把构建机路径带进 wheel。
 
 同目录没有匹配文件时，使用 auditwheel 读取的 glibc 默认目录和 `ld.so.conf` 配置，查找架构匹配的系统共享库。这些库由安装环境提供。仅在 `LD_LIBRARY_PATH` 或 `AUDITWHEEL_LD_LIBRARY_PATH` 中可见的库不能满足此检查。找不到时，错误会指出引用方和依赖名。以 Scoop UI 为例，使用 Scoop 0.1.9 构建后，wheel 可只包含 Python 绑定库和 Scoop runtime。目标系统需要安装兼容的 GTK 4、libadwaita 及相关桌面库。
 
 [平台标签](https://packaging.python.org/en/latest/specifications/platform-compatibility-tags/) 是兼容性承诺。不得将依赖 glibc 2.38 的文件直接改标为更老的 manylinux 基线。按 [PEP 600](https://peps.python.org/pep-0600/) 处理包内非系统库的全局 SONAME 冲突，必要时同步修改文件名、SONAME、引用方和加载器实际查找的名字。再次从最终 wheel 安装验证。不要要求用户设置 `LD_LIBRARY_PATH` 或 `DYLD_LIBRARY_PATH`。
+
+### Linux 桌面部署
+
+对使用 Scoop UI 的 Python 程序，建议在要支持的最早系统上运行 `scoopy build`，将生成的本机 wheel 交给兼容的机器安装。Python 和 Scoop 应共享同一套系统 GTK 和 Pango。Scoop 0.1.9 的 [Linux 图形依赖](https://github.com/scoop-lang/scoop/blob/v0.1.9/scripts/README.md) 要求 GTK ≥ 4.18 和 libadwaita ≥ 1.4。运行时无需安装 Scoop SDK。
+
+要从源码包验证这条路径，可运行以下命令。
+
+```sh
+scoopy publish . --no-manylinux --dry-run -o dist/native
+```
+
+`--no-manylinux` 保留从 sdist 构建的本机 wheel，照常检查导入。它仅用于 Linux 上的 `publish`，与 `--manylinux POLICY` 互斥。若要上传，可移除 `--dry-run` 并用 `--repository-url` 指定接受本机 wheel 的私有索引。
+
+[auditwheel repair](https://pypi.org/project/auditwheel/) 会把部分外部依赖复制进 wheel 并改写引用。系统插件和显卡驱动仍可能加载宿主版本。在同一进程中混用两套 GIO、Pango 或 EGL 可能导致类型重复注册、窗口卡住或创建 GLES 上下文失败。仅验证导入无法覆盖这些路径。也不能直接排除 GTK 后宣称符合 [manylinux](https://peps.python.org/pep-0600/)。
+
+`linux_x86_64` 和 `linux_aarch64` 标签不记录 GTK 或 glibc 的最低版本。构建时能在系统目录找到同名库，只说明该机有对应架构的文件。分发前还应在目标系统的独立环境里安装 wheel，实际导入模块并启动窗口。
+
+| 现象 | 处理方法 |
+| --- | --- |
+| 导入时 `libm.so.6` 提示找不到 `GLIBC_2.43` | 检查 `getconf GNU_LIBC_VERSION`。在 glibc 版本较低且符合图形依赖要求的构建机上重建。 |
+| 导入时提示 `undefined symbol: gdk_device_get_active_layout_index` | 目标机缺少 [GTK 4.18 引入的接口](https://docs.gtk.org/gdk4/method.Device.get_active_layout_index.html)。检查实际装载的 GTK 版本。 |
 
 ## import 做什么
 

@@ -85,9 +85,11 @@ exports = [
 
 若项目有 `python-tests/requirements.txt`，`scoopy test` 会把其中的依赖和 wheel 一同装入临时测试环境。测试依赖不会写入 wheel 的运行时依赖。
 
-Linux 的 `scoopy build` 默认生成本机 wheel。它会收集同目录的共享库，系统提供的库由安装环境负责。构建 Scoop UI 项目请使用 Scoop 0.1.9 或更新版本，运行机器需安装兼容的 GTK 4、libadwaita 及相关桌面库。详见[原生依赖](docs/WHEELS.md#原生依赖)。
+Linux 的 `scoopy build` 默认生成本机 wheel。它会收集同目录的共享库，系统提供的库由安装环境负责。Scoop UI 项目推荐使用 Scoop 0.1.9 或更新版本和默认的 `scoopy build`，让 Python 和 Scoop 共用系统 GTK。运行环境需要 GTK ≥ 4.18、libadwaita ≥ 1.4 及兼容的图形库和 glibc。详见 [Linux 桌面部署](docs/WHEELS.md#linux-桌面部署)。
 
-Linux 的 `scoopy build --manylinux auto` 和 `scoopy publish` 使用 [auditwheel](https://pypi.org/project/auditwheel/) 生成 manylinux 标签，需在构建机上安装 `patchelf`。可用 `--manylinux manylinux_2_28_x86_64` 指定部署要求。系统符号版本过新时请在兼容的构建环境重新编译。
+Linux 的 `scoopy build --manylinux auto` 和默认的 `scoopy publish` 使用 [auditwheel](https://pypi.org/project/auditwheel/) 生成 manylinux 标签，需在构建机上安装 `patchelf`。可用 `--manylinux manylinux_2_28_x86_64` 指定部署要求。系统符号版本过新时请在兼容的构建环境重新编译。
+
+**依赖系统 GTK 的项目**请用 `scoopy publish --no-manylinux --dry-run` 检查源码包和本机 wheel。该选项跳过 auditwheel 修复，避免把第二套 GTK 和图形库装入 Python 进程。分发时选择接受本机 Linux wheel 的私有仓库。
 
 ## 可运行的例子
 

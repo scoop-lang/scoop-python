@@ -18,13 +18,23 @@ python_io 在两个平台都从 sdist 构建并在独立环境安装，Linux 还
 
 Linux 上用 strace 跟踪标准 asyncio 测试，观察到 epoll 和 pidfd 操作，未观察到 `io_uring_setup` 或 `io_uring_enter`。uvloop 测试中可见这两种调用，单独执行 `uvloop.run(asyncio.sleep(0))` 也能观察到。
 
+取消场景覆盖读取过程中取消、取消后才交付的连接与临时文件，检查已完成的读取进度和清理结果。在两个平台上额外用 uvloop 各运行 80 组 TCP、UDP 与取消操作，结束后打开的 fd 数量与开始时相同。四个线程分别运行自己的 uvloop 循环也通过了验证。
+
 ## Linux 桌面 wheel
 
-使用 [Scoop 0.1.9 开发版](https://github.com/scoop-lang/scoop/pull/435) 在 Ubuntu x86-64 上从源码构建 Scoop UI 示例。`scoopy build` 生成的本机 wheel 只随附绑定库和 Scoop runtime，两者的 RUNPATH 均为 `$ORIGIN`。GTK 4、libadwaita 等依赖由操作系统提供。`auditwheel show` 确认平台标签为 `linux_x86_64`。
+使用 [Scoop 0.1.9 开发版](https://github.com/scoop-lang/scoop/pull/435) 在 Debian 13 x86-64 上构建 Scoop UI 示例。[本机部署](WHEELS.md#linux-桌面部署)使用 `scoopy build` 或 `scoopy publish --no-manylinux --dry-run`。两条路径生成的 `linux_x86_64` wheel 都只随附绑定库和 Scoop runtime，两者的 RUNPATH 均为 `$ORIGIN`。
 
-在 CPython 3.14 独立环境中离线安装后，标准 asyncio 示例可直接运行。再安装 uvloop 0.24.0，两种事件循环均能完成后台计算并更新界面。Xvfb 下通过按钮点击、非主线程调用、回调异常和重复启动检查。[ELF 回归测试](../tests/test_elf.py) 还覆盖私有库递归收集、同名库优先级、环境变量、搜索路径和架构错误。未安装 GTK 4 时只跳过 GTK 用例。
+| 安装环境 | Debian 13 构建的本机 wheel |
+| --- | --- |
+| Debian 13，GTK 4.18，CPython 3.13 | 通过 |
+| Ubuntu 26.04，GTK 4.22，CPython 3.14 | 通过 |
+| Ubuntu 24.04，GTK 4.14，CPython 3.12 | 缺少 `gdk_device_get_active_layout_index`，导入失败 |
 
-取消场景覆盖读取过程中取消、取消后才交付的连接与临时文件，检查已完成的读取进度和清理结果。在两个平台上额外用 uvloop 各运行 80 组 TCP、UDP 与取消操作，结束后打开的 fd 数量与开始时相同。四个线程分别运行自己的 uvloop 循环也通过了验证。
+在前两个环境中，离线安装同一份从 sdist 构建的 wheel。X11 / Xvfb 下验证标准 asyncio 和 uvloop 0.24.0 的后台计算、按钮点击、非主线程调用、回调异常及重复启动。交换系统 GTK 与 Python 模块的加载顺序后，窗口均显示 42，进程中只加载一份 GTK。反向测试中，Ubuntu 26.04 构建的 wheel 引用了 `GLIBC_2.43`，无法在 Debian 13 上导入。
+
+同一项目在 Debian 13 上默认执行 `scoopy publish --dry-run`，auditwheel 6.8.2 生成的 `manylinux_2_39_x86_64` wheel 通过导入检查，但随附了 94 个额外的共享库。启动窗口时观察到包内和系统的 GIO、Pango、EGL 被同时加载。Debian 13 报 GObject 类型重复注册并且 GLES 上下文创建失败，Ubuntu 26.04 注册 `GtkIMContext` 时卡住。该包未上传。
+
+[ELF 回归测试](../tests/test_elf.py) 在没有显示服务器时也能检查两种加载顺序下 GTK 和 Pango 的符号地址是否相同。还覆盖私有库递归收集、同名库优先级、环境变量、搜索路径和架构错误。未安装 GTK 4 时只跳过 GTK 用例。
 
 ## 范围
 

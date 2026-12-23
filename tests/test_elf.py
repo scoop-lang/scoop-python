@@ -71,7 +71,7 @@ class ElfWheelTest(unittest.TestCase):
             cwd=self.work,
         )
 
-    def test_gtk_on_runtime_does_not_enter_wheel(self):
+    def test_runtime_shares_system_gtk_in_both_load_orders(self):
         gtk = find_library("gtk-4")
         if not gtk:
             self.skipTest("GTK 4 is not installed")
@@ -81,6 +81,28 @@ class ElfWheelTest(unittest.TestCase):
         self.assertEqual({p.name for p in native.iterdir()}, {root.name, self.runtime.name})
         for library in (root, self.runtime):
             self.assertEqual((native / library.name).read_bytes(), library.read_bytes())
+
+        # Compare the loaded libraries without opening a display. Each order
+        # needs a fresh process because the loader reuses previously loaded DSOs.
+        check = """
+import ctypes
+import sys
+
+first, second = map(ctypes.CDLL, sys.argv[1:])
+assert first.gtk_get_major_version() == second.gtk_get_major_version() == 4
+for symbol in ("gtk_get_major_version", "pango_font_map_get_type"):
+    a = ctypes.cast(getattr(first, symbol), ctypes.c_void_p).value
+    b = ctypes.cast(getattr(second, symbol), ctypes.c_void_p).value
+    assert a == b, f"two copies of {symbol}"
+"""
+        packaged = native / root.name
+        for first, second in ((gtk, packaged), (packaged, gtk)):
+            with self.subTest(first=first):
+                subprocess.run(
+                    [sys.executable, "-I", "-S", "-c", check, first, second],
+                    check=True,
+                    cwd=self.work,
+                )
 
     def test_local_copy_precedes_system_library_of_same_name(self):
         private = self.library("libz.so.1")
