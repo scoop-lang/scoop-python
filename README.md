@@ -4,7 +4,9 @@
 
 ## 从零开始
 
-在本仓库根目录安装构建工具。普通库需要带 `query exports` 的 Scoop 0.1.8 工具链、Clang 和 Python 3.11+。先确认 `scoop`、`scoop-lsp` 和 `scoop-pm` 来自同一工具链。支持本机 macOS 和 Linux glibc 的 arm64、x86-64 构建。
+普通库需要带 `query exports` 的 Scoop 0.1.8 或更新版本、Clang 和 Python 3.11+。先确认 `scoop`、`scoop-lsp` 和 `scoop-pm` 来自同一工具链。支持本机 macOS 和 Linux glibc 的 arm64、x86-64 构建。
+
+从本仓库根目录安装开发版。使用 PyPI 上的发行版时，将安装命令换成 `python -m pip install scoop-python`。
 
 ```sh
 python3 -m venv .venv
@@ -41,7 +43,7 @@ assert my_scores.add(a=19, b=23) == 42
 assert asyncio.run(my_scores.score("Scoop", lookup)) == 42
 ```
 
-在项目目录运行 `scoopy build`，然后将 `dist/` 中的 wheel 交给同平台用户。他们只需执行 `python -m pip install 路径.whl`。工具包尚未上传 PyPI。隔离构建时需让构建前端能安装 `scoop-python`，可先在本仓库运行 `python -m pip wheel . -w /tmp/scoopy-tools`，再设置 `PIP_FIND_LINKS=/tmp/scoopy-tools`。
+在项目目录运行 `scoopy build`，然后将 `dist/` 中的 wheel 交给同平台用户。他们只需执行 `python -m pip install 路径.whl`。若要在隔离构建中使用未发布的工具包，可先在本仓库运行 `python -m pip wheel . -w /tmp/scoopy-tools`，再设置 `PIP_FIND_LINKS=/tmp/scoopy-tools`。
 
 ## 绑定已有库
 
@@ -64,7 +66,7 @@ exports = [
 ]
 ```
 
-普通 `library` 填写完整的公开导入路径。重载可按具体参数列表或 `scoopy inspect --json` 中的持久 `id` 选择。已有 `dynamic-library` 可以直接列出手写的 C 导出名，该模式只接受固定参数的标量接口。详细说明见[绑定与类型映射](docs/BINDINGS.md)。
+普通 `library` 填写完整的公开导入路径。重载可按具体参数列表或 `scoopy inspect --json` 中的持久 `id` 选择。已有 `dynamic-library` 可以直接列出手写的 C 导出名，该模式只接受固定参数的标量接口。详细说明见[绑定与类型映射](https://github.com/scoop-lang/scoop-python/blob/main/docs/BINDINGS.md)。
 
 ## 项目命令
 
@@ -85,7 +87,7 @@ exports = [
 
 若项目有 `python-tests/requirements.txt`，`scoopy test` 会把其中的依赖和 wheel 一同装入临时测试环境。测试依赖不会写入 wheel 的运行时依赖。
 
-Linux 的 `scoopy build` 默认生成本机 wheel。它会收集同目录的共享库，系统提供的库由安装环境负责。Scoop UI 项目推荐使用 Scoop 0.1.9 或更新版本和默认的 `scoopy build`，让 Python 和 Scoop 共用系统 GTK。运行环境需要 GTK ≥ 4.18、libadwaita ≥ 1.4 及兼容的图形库和 glibc。详见 [Linux 桌面部署](docs/WHEELS.md#linux-桌面部署)。
+Linux 的 `scoopy build` 默认生成本机 wheel。它会收集同目录的共享库，系统提供的库由安装环境负责。Scoop UI 项目推荐使用 Scoop 0.1.9 或更新版本和默认的 `scoopy build`，让 Python 和 Scoop 共用系统 GTK。运行环境需要 GTK ≥ 4.18、libadwaita ≥ 1.4 及兼容的图形库和 glibc。详见 [Linux 桌面部署](https://github.com/scoop-lang/scoop-python/blob/main/docs/WHEELS.md#linux-桌面部署)。
 
 Linux 的 `scoopy build --manylinux auto` 和默认的 `scoopy publish` 使用 [auditwheel](https://pypi.org/project/auditwheel/) 生成 manylinux 标签，需在构建机上安装 `patchelf`。可用 `--manylinux manylinux_2_28_x86_64` 指定部署要求。系统符号版本过新时请在兼容的构建环境重新编译。
 
@@ -103,14 +105,14 @@ scoopy check examples/calc
 python -m unittest discover -s tests
 ```
 
-- [基础类型、容器、重载和回调](examples/values/) 覆盖边界值、并发、嵌套、异常和双向取消。纯挂起调用由 Python 调度 Scoop 任务树。
-- [原生 I/O](examples/io/) 通过 `context(loop: EventLoop)` 自动接入 Scoop 事件循环。Python 保持主循环，Scoop 负责原生定时器、DNS 和 TCP。需要支持 `add_reader` 的 Python 事件循环。
-- [Python I/O](examples/python_io/) 由调用方的 asyncio 循环实现桌面 `EventLoop`。`scoopy test` 在标准 asyncio 和 uvloop 上分别运行计时器、DNS、TCP、UDP、文件、TTY 和 PTY 测试。
-- [直接绑定 C 导出](examples/calc/) 和[监听 selector 的探针](examples/selector/) 展示已有动态库的打包方式。
+- [基础类型、容器、重载和回调](https://github.com/scoop-lang/scoop-python/tree/main/examples/values/) 覆盖边界值、并发、嵌套、异常和双向取消。纯挂起调用由 Python 调度 Scoop 任务树。
+- [原生 I/O](https://github.com/scoop-lang/scoop-python/tree/main/examples/io/) 通过 `context(loop: EventLoop)` 自动接入 Scoop 事件循环。Python 保持主循环，Scoop 负责原生定时器、DNS 和 TCP。需要支持 `add_reader` 的 Python 事件循环。
+- [Python I/O](https://github.com/scoop-lang/scoop-python/tree/main/examples/python_io/) 由调用方的 asyncio 循环实现桌面 `EventLoop`。`scoopy test` 在标准 asyncio 和 uvloop 上分别运行计时器、DNS、TCP、UDP、文件、TTY 和 PTY 测试。
+- [直接绑定 C 导出](https://github.com/scoop-lang/scoop-python/tree/main/examples/calc/) 和[监听 selector 的探针](https://github.com/scoop-lang/scoop-python/tree/main/examples/selector/) 展示已有动态库的打包方式。
 
 ### 用 Python asyncio 实现 Scoop EventLoop
 
-普通库依赖 `scoop:scoop.asyncio` 0.1.7。要让它使用调用方的 Python 循环，在 `pyproject.toml` 已有的 `[tool.hatch.build.targets.wheel.hooks.scoop]` 下添加 `io = "python"`。Scoop 代码继续使用 `context(loop: EventLoop)`，Python 函数签名中省去这个参数。每次挂起调用都有独立的资源和取消作用域。详见[配置、接口对应关系和取消规则](docs/IO.md)。
+普通库依赖 `scoop:scoop.asyncio` 0.1.7。要让它使用调用方的 Python 循环，在 `pyproject.toml` 已有的 `[tool.hatch.build.targets.wheel.hooks.scoop]` 下添加 `io = "python"`。Scoop 代码继续使用 `context(loop: EventLoop)`，Python 函数签名中省去这个参数。每次挂起调用都有独立的资源和取消作用域。详见[配置、接口对应关系和取消规则](https://github.com/scoop-lang/scoop-python/blob/main/docs/IO.md)。
 
 执行 `scoopy develop examples/python_io` 后即可运行以下代码。
 
@@ -128,7 +130,7 @@ assert asyncio.run(python_io.delayed(40, 1, lookup)) == 42
 
 ### 用 Scoop 驱动 Python async
 
-使用默认的 `io = "native"` 时，带有 `EventLoop` 上下文的包还提供 [`run_with_scoop`](docs/SCOOP-HOST.md)。在尚未启动事件循环的线程调用它，Scoop 会负责阻塞等待。以下示例需要先执行 `scoopy develop examples/io`。
+使用默认的 `io = "native"` 时，带有 `EventLoop` 上下文的包还提供 [`run_with_scoop`](https://github.com/scoop-lang/scoop-python/blob/main/docs/SCOOP-HOST.md)。在尚未启动事件循环的线程调用它，Scoop 会负责阻塞等待。以下示例需要先执行 `scoopy develop examples/io`。
 
 ```python
 import asyncio
@@ -146,4 +148,17 @@ assert scoop_io.run_with_scoop(main) == 42
 
 如果已有 Python 循环，直接在其中 `await main()`。两种方式都支持异步回调中再次调用 Scoop。
 
-构建细节见[查询协议](docs/LSP-QUERY.md)、[wheel 与原生依赖](docs/WHEELS.md)和[异步生命周期](docs/ASYNC.md)。[验证记录](docs/PLAN.md)列出已覆盖的路径与限制。
+构建细节见[查询协议](https://github.com/scoop-lang/scoop-python/blob/main/docs/LSP-QUERY.md)、[wheel 与原生依赖](https://github.com/scoop-lang/scoop-python/blob/main/docs/WHEELS.md)和[异步生命周期](https://github.com/scoop-lang/scoop-python/blob/main/docs/ASYNC.md)。[验证记录](https://github.com/scoop-lang/scoop-python/blob/main/docs/PLAN.md)列出已覆盖的路径与限制。
+
+## 发布 scoop-python
+
+[CI](https://github.com/scoop-lang/scoop-python/actions/workflows/ci.yml) 在拉取请求和 `main` 更新时检查格式，从源码包构建通用 wheel，并在 Linux 和 macOS 安装该 wheel 运行测试。要演练发布，在 [Release](https://github.com/scoop-lang/scoop-python/actions/workflows/release.yml) 中选择 **Run workflow**，填写版本标签。手动运行只生成和测试产物。
+
+正式发布时在要发布的提交上创建并推送新标签。标签决定包版本，支持 `vX.Y.Z` 和 `vX.Y.ZaN`、`vX.Y.ZbN`、`vX.Y.ZrcN` 预发布版。例如发布 0.1.0 时执行以下命令。
+
+```sh
+git tag -a v0.1.0 -m "scoop-python 0.1.0"
+git push origin v0.1.0
+```
+
+标签触发的 Release 会复用 CI。全部测试通过后，独立的发布任务通过 [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/using-a-publisher/) 上传同一份源码包和 wheel。PyPI 绑定的仓库为 `scoop-lang/scoop-python`，工作流文件为 `release.yml`，环境为 `pypi`，无需设置 API Token。用户项目的 `scoopy publish` 命令使用各自的发布配置。

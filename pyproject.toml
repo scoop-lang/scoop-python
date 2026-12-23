@@ -1,12 +1,13 @@
 [build-system]
-requires = ["hatchling>=1.27"]
+requires = ["hatchling>=1.27", "hatch-vcs>=0.5"]
 build-backend = "hatchling.build"
 
 [project]
 name = "scoop-python"
-version = "0.1.0.dev0"
+dynamic = ["version"]
 requires-python = ">=3.11"
 description = "Build Python bindings and native wheels for Scoop libraries"
+readme = "README.md"
 dependencies = [
     "build>=1.2",
     "hatchling>=1.27",
@@ -18,12 +19,23 @@ dependencies = [
 [project.optional-dependencies]
 publish = ["twine>=6"]
 
+[project.urls]
+Repository = "https://github.com/scoop-lang/scoop-python"
+Issues = "https://github.com/scoop-lang/scoop-python/issues"
+
 [project.scripts]
 scoopy = "scoop_python.cli:main"
 scoop-python = "scoop_python.cli:main"
 
 [project.entry-points.hatch]
 scoop = "scoop_python.hook"
+
+[tool.hatch.version]
+source = "vcs"
+fallback-version = "0.1.0.dev0"
+
+[tool.hatch.version.raw-options]
+dist_name = "scoop-python"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/scoop_python"]

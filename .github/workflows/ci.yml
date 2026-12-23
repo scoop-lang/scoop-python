@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+    inputs:
+      tag:
+        description: Version tag for a release or a dry run
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Check Python formatting and lint
+        run: |
+          python -m pip install ruff==0.16.10 build twine
+          ruff format --check src tests examples
+          ruff check src tests examples
+      - name: Build the sdist and its wheel
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ -n "$RELEASE_TAG" ]]; then
+            if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]; then
+              echo 'Expected vX.Y.Z or a Python pre-release such as vX.Y.Zrc1' >&2
+              exit 1
+            fi
+            # The same commit may have both a pre-release and a final tag.
+            export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_SCOOP_PYTHON="${RELEASE_TAG#v}"
+          fi
+          python -m build
+          python -m twine check --strict dist/*
+          if [[ -n "$RELEASE_TAG" ]]; then
+            test -f "dist/scoop_python-${RELEASE_TAG#v}.tar.gz"
+            test -f "dist/scoop_python-${RELEASE_TAG#v}-py3-none-any.whl"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: distributions
+          path: dist/
+          if-no-files-found: error
+
+  test:
+    needs: build
+    name: ${{ matrix.runner }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            python: '3.11'
+          - runner: ubuntu-24.04
+            python: '3.15'
+          - runner: xcode-27
+            python: '3.14'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distributions
+          path: dist
+      - name: Install Linux build and ELF test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang libgtk-4-1 patchelf
+      - name: Install Scoop
+        shell: bash
+        env:
+          SCOOP_NO_MODIFY_PATH: '1'
+        run: |
+          curl -fsSL --retry 3 https://scoop-lang.org/install.sh | sh -s -- 0.1.9 --skip-docs
+          echo "$HOME/.scoop/bin" >> "$GITHUB_PATH"
+      - name: Test the installed wheel
+        run: |
+          scoop --version
+          python -m pip install dist/*.whl
+          python -m pip check
+          scoopy --version
+          python -m unittest discover -v -s tests
+      - name: Exercise generated bindings, asyncio and uvloop
+        run: |
+          scoopy test examples/values
+          scoopy test examples/io
+          scoopy test examples/python_io
+          scoopy develop examples/selector -i "$(command -v python)"
+          python -I examples/selector/check.py
