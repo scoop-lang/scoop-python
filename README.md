@@ -152,7 +152,9 @@ assert scoop_io.run_with_scoop(main) == 42
 
 ## 发布 scoop-python
 
-[CI](https://github.com/scoop-lang/scoop-python/actions/workflows/ci.yml) 在拉取请求和 `main` 更新时检查格式，从源码包构建通用 wheel，并在 Linux 和 macOS 安装该 wheel 运行测试。要演练发布，在 [Release](https://github.com/scoop-lang/scoop-python/actions/workflows/release.yml) 中选择 **Run workflow**，填写版本标签。手动运行只生成和测试产物。
+[CI](https://github.com/scoop-lang/scoop-python/actions/workflows/ci.yml) 在拉取请求和 `main` 更新时检查格式，从源码包构建通用 wheel，并在 Ubuntu 上用 Python 3.11、3.14 和 3.15 安装该 wheel 运行测试。CI 和 Release 均只使用 Linux。macOS 上可在本地执行上面的示例，并用 `scoopy develop examples/selector` 和 `python examples/selector/check.py` 验证 kqueue。
+
+要演练发布，在 [Release](https://github.com/scoop-lang/scoop-python/actions/workflows/release.yml) 中选择 **Run workflow**，填写版本标签。手动运行只生成和测试产物。
 
 正式发布时在要发布的提交上创建并推送新标签。标签决定包版本，支持 `vX.Y.Z` 和 `vX.Y.ZaN`、`vX.Y.ZbN`、`vX.Y.ZrcN` 预发布版。例如发布 0.1.0 时执行以下命令。
 

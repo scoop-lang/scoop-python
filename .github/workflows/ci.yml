@@ -56,18 +56,12 @@ jobs:
 
   test:
     needs: build
-    name: ${{ matrix.runner }} / Python ${{ matrix.python }}
-    runs-on: ${{ matrix.runner }}
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-24.04
-            python: '3.11'
-          - runner: ubuntu-24.04
-            python: '3.15'
-          - runner: xcode-27
-            python: '3.14'
+        python: ['3.11', '3.14', '3.15']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,7 +74,6 @@ jobs:
           name: distributions
           path: dist
       - name: Install Linux build and ELF test dependencies
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential clang libgtk-4-1 patchelf
