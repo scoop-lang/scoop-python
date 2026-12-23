@@ -1,6 +1,5 @@
 package dev.example
 
-import scoop.asyncio.connectTcp
 import scoop.asyncio.eventLoop
 import scoop.asyncio.host.waitReadable
 import scoop.platform.system.OsString

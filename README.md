@@ -87,6 +87,8 @@ Linux 的 `scoopy build --manylinux auto` 和 `scoopy publish` 使用 [auditwhee
 
 ## 可运行的例子
 
+I/O 示例和 selector 探针使用 `scoop.asyncio 0.1.7` 的 `EventLoop.connectTcp` 默认方法。升级旧项目时删掉单独的 `import scoop.asyncio.connectTcp`。纯任务树和挂起回调只需 core 的协程支持。
+
 ```sh
 scoopy test examples/values
 scoopy test examples/io

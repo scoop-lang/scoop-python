@@ -1,6 +1,6 @@
 # 验证范围
 
-使用方法见 [README](../README.md)。当前通过本地构建的 Scoop 0.1.8 开发工具和现有 SDK 验证。正式工具链发布后需要从干净项目再跑一次。
+使用方法见 [README](../README.md)。已使用 [Scoop 0.1.8 正式工具链](https://github.com/scoop-lang/scoop/releases/tag/v0.1.8) 在 macOS arm64 和 Linux x86-64 上从干净项目复验。I/O 示例和 selector 探针依赖 [scoop.asyncio 0.1.7](https://github.com/scoop-lang/scoop-base-cones/pull/33)。
 
 | 入口 | 覆盖 |
 | --- | --- |

@@ -1,6 +1,6 @@
 # Scoop 侧缺口
 
-[scoop.asyncio 0.1.6](https://github.com/scoop-lang/scoop-base-cones/pull/31) 提供了完整 I/O 需要的两项扩展。Python 驱动纯任务树只依赖 core。下文区分基础库能力与 Python 适配器的剩余工作。
+[scoop.asyncio 0.1.6](https://github.com/scoop-lang/scoop-base-cones/pull/31) 提供了主机名连接和原生描述符等待。[0.1.7](https://github.com/scoop-lang/scoop-base-cones/pull/33) 将主机名连接改为可跨 Cone 继承的挂起默认方法。Python 驱动纯任务树只依赖 core。
 
 ## 已有能力
 
