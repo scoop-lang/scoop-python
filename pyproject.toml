@@ -12,6 +12,7 @@ dependencies = [
     "hatchling>=1.27",
     "libclang>=18.1.1",
     "auditwheel>=6.8.2; sys_platform == 'linux'",
+    "pyelftools>=0.32; sys_platform == 'linux'",
 ]
 
 [project.optional-dependencies]

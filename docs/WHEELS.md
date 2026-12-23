@@ -41,7 +41,11 @@ acme_scores-0.1.0.dist-info/
 | 目标 | 本地验证及发布限制 |
 | --- | --- |
 | macOS | 使用 `@loader_path` 等相对布局。逐个检查架构及最低系统版本，单架构产物用对应标签。可用 [delocate](https://github.com/matthew-brett/delocate) 收集和修复依赖，改写 Mach-O 后重新签名并验证。 |
-| Linux GNU | 使用 `$ORIGIN` 解析同目录库。默认本地构建使用 `linux_aarch64` 或 `linux_x86_64`。`scoopy build --manylinux auto` 及 `scoopy publish` 通过 [auditwheel](https://github.com/pypa/auditwheel) 检查和修复，按真实符号依赖生成标签。可显式传入目标策略，若当前系统库过新，需在较早的目标基线环境重新构建。 |
+| Linux GNU | 默认构建本机 `linux_aarch64` 或 `linux_x86_64` wheel，使用 `$ORIGIN` 解析同目录库。安装环境需要提供相应的系统动态库。`scoopy build --manylinux auto` 及 `scoopy publish` 仍通过 [auditwheel](https://github.com/pypa/auditwheel) 检查和修复，按真实符号依赖生成标签。可显式传入目标策略，若当前系统库过新，需在较早的目标基线环境重新构建。 |
+
+Linux 构建时静态读取 ELF。每个 `DT_NEEDED` 必须是文件名。优先收集输出目录里的同名文件，并递归检查它的依赖。引用同目录文件时，调用方需要 `$ORIGIN` 或 `${ORIGIN}`。不接受额外的 RPATH 或 RUNPATH，避免把构建机路径带进 wheel。
+
+同目录没有匹配文件时，使用 auditwheel 读取的 glibc 默认目录和 `ld.so.conf` 配置，查找架构匹配的系统共享库。这些库由安装环境提供。仅在 `LD_LIBRARY_PATH` 或 `AUDITWHEEL_LD_LIBRARY_PATH` 中可见的库不能满足此检查。找不到时，错误会指出引用方和依赖名。以 Scoop UI 为例，使用 Scoop 0.1.9 构建后，wheel 可只包含 Python 绑定库和 Scoop runtime。目标系统需要安装兼容的 GTK 4、libadwaita 及相关桌面库。
 
 [平台标签](https://packaging.python.org/en/latest/specifications/platform-compatibility-tags/) 是兼容性承诺。不得将依赖 glibc 2.38 的文件直接改标为更老的 manylinux 基线。按 [PEP 600](https://peps.python.org/pep-0600/) 处理包内非系统库的全局 SONAME 冲突，必要时同步修改文件名、SONAME、引用方和加载器实际查找的名字。再次从最终 wheel 安装验证。不要要求用户设置 `LD_LIBRARY_PATH` 或 `DYLD_LIBRARY_PATH`。
 

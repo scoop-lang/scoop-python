@@ -85,6 +85,8 @@ exports = [
 
 若项目有 `python-tests/requirements.txt`，`scoopy test` 会把其中的依赖和 wheel 一同装入临时测试环境。测试依赖不会写入 wheel 的运行时依赖。
 
+Linux 的 `scoopy build` 默认生成本机 wheel。它会收集同目录的共享库，系统提供的库由安装环境负责。构建 Scoop UI 项目请使用 Scoop 0.1.9 或更新版本，运行机器需安装兼容的 GTK 4、libadwaita 及相关桌面库。详见[原生依赖](docs/WHEELS.md#原生依赖)。
+
 Linux 的 `scoopy build --manylinux auto` 和 `scoopy publish` 使用 [auditwheel](https://pypi.org/project/auditwheel/) 生成 manylinux 标签，需在构建机上安装 `patchelf`。可用 `--manylinux manylinux_2_28_x86_64` 指定部署要求。系统符号版本过新时请在兼容的构建环境重新编译。
 
 ## 可运行的例子
