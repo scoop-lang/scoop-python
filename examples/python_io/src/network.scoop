@@ -1,0 +1,129 @@
+package demo.python_io
+
+import scoop.asyncio.*
+import scoop.platform.memory.NativeByteBuffer
+import scoop.platform.net.*
+import scoop.platform.system.*
+import scoop.time.Duration
+
+private fun address(port: Int): SocketAddress = SocketAddress(IpAddress.IPV4_LOOPBACK, port)
+
+context(loop: EventLoop)
+public suspend fun resolve(host: String, port: Int): Int {
+    try {
+        val result = loop.resolve(OsString.fromString(host), port, Some(AddressFamily.Ipv6))
+        return result[0].address.scopeId.toInt()
+    } catch (error: PlatformException) {
+        if (error.nativeError!!.domain ==
+            NativeErrorDomain.AddressResolution &&
+            error.context!! ==
+            OsString.fromString(host)
+        )
+            return error.nativeError!!.systemCode ?: error.nativeError!!.code
+        throw error
+    }
+}
+
+context(loop: EventLoop)
+public suspend fun echo(ready: suspend (Int) -> Unit): Int {
+    val listener = loop.listenTcp(address(0), reuseAddress = true)
+    ready(listener.localAddress.port)
+    val peer = listener.accept()
+    listener.close()
+    val bytes = peer.readAllBytes()
+    val buffer = NativeByteBuffer.allocate(bytes.size)
+    try {
+        buffer.writeBytes(bytes)
+        peer.writeFully(buffer)
+        peer.flush()
+        peer.shutdownOutput()
+        return peer.peerAddress.port
+    } finally {
+        buffer.close()
+        peer.close()
+    }
+}
+
+context(loop: EventLoop)
+public suspend fun cancellation(): Boolean = coroutineScope<Boolean> {
+    val listener = loop.listenTcp(address(0))
+    val client = loop.connectTcp(listener.localAddress)
+    val server = listener.accept()
+    val input = NativeByteBuffer.allocate(4L)
+    val output = NativeByteBuffer.allocate(4L)
+    try {
+        val pending = launch suspend { server.readInto(input, 4L) }
+        loop.sleep(Duration.milliseconds(1L))
+        try {
+            server.readInto(output, 0L)
+            return@coroutineScope false
+        } catch (_: IllegalStateException) {}
+        try {
+            input.clear()
+            return@coroutineScope false
+        } catch (_: IllegalStateException) {}
+        pending.cancel()
+        pending.join()
+        input.clear()
+        output.writeByte(42)
+        client.writeFully(output)
+        server.readFully(input, 1L)
+        if (input.readByte() != 42.toByte()) return@coroutineScope false
+        val closed = AtomicBoolean(false)
+        val read = launch suspend {
+            try {
+                server.readInto(input, 1L)
+            } catch (_: IoClosedException) {
+                closed.store(true)
+            }
+        }
+        loop.sleep(Duration.milliseconds(1L))
+        val first = launch suspend { server.close() }
+        val second = launch suspend { server.close() }
+        first.join()
+        second.join()
+        read.join()
+        input.clear()
+        return@coroutineScope closed.load()
+    } finally {
+        input.close()
+        output.close()
+    }
+}
+
+context(loop: EventLoop)
+public suspend fun datagrams(): Boolean {
+    val sender = loop.bindUdp(address(0))
+    val receiver = loop.bindUdp(address(0), true)
+    val data = NativeByteBuffer.allocate(4L)
+    try {
+        sender.sendTo(data, receiver.localAddress, 0L)
+        val empty = receiver.receiveFrom(data, 4L)
+        data.writeByte(11)
+        data.writeByte(12)
+        sender.sendTo(data, receiver.localAddress, 2L)
+        data.clear()
+        val reply = receiver.receiveFrom(data, 1L)
+        return empty.count ==
+            0L &&
+            !empty.truncated &&
+            reply.truncated &&
+            reply.source ==
+            sender.localAddress &&
+            reply.count ==
+            1L &&
+            data.readByte() ==
+            11.toByte()
+    } finally {
+        data.close()
+        sender.close()
+        receiver.close()
+    }
+}
+
+context(loop: EventLoop)
+public suspend fun waitForPeer(ready: (Int) -> Unit) {
+    val listener = loop.listenTcp(address(0))
+    ready(listener.localAddress.port)
+    listener.accept()
+}

@@ -32,7 +32,7 @@ else
 internal class Channel(private val output: Output, private val request: Request) {
     private var closed = false
 
-    private fun notify(kind: Int, index: Int, ticket: GcHandle<Ticket>, data: Writer) {
+    internal fun notify(kind: Int, index: Int, ticket: GcHandle<Ticket>, data: Writer) {
         @Unsafe {
             data
                 .data

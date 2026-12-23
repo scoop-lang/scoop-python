@@ -9,12 +9,15 @@
 | 同一 values wheel | 并行根和子任务、同步与异步回调、异常对象、阻塞任务的上下文、独立取消及重复取消 |
 | `scoopy test examples/io` | Python 驱动原生循环，覆盖定时器、并行调用、注册失败和取消后移除监听 |
 | 同一 io wheel | Scoop 驱动 Python，覆盖 selector、跨线程、过期计时器、并发宿主、子任务清理、同一原生循环中嵌套调用，以及两种主循环下的 TCP |
+| `scoopy test examples/python_io` | Python 实现桌面 EventLoop，覆盖计时器、DNS、TCP、UDP、文件与目录、TTY、PTY、任务取消和关闭 |
 | 新项目 | `new`、`inspect`、`generate`、`test`、`develop`、`sdist`、隔离构建和 `publish --dry-run`。仅本地打包 |
 
-在 macOS arm64 分别安装生成的 values 与 io wheel，使用 CPython 3.11 到 3.15 运行 Python 测试。在 Linux x86-64 使用 CPython 3.14。测试程序从已安装包导入，运行期只依赖 Python 标准库和随包原生文件。另在 macOS 将两个独立构建的包同时导入，多个线程各自执行 `asyncio.run`，验证按值嵌套调用和垃圾回收。这个实验不涵盖跨 runtime 的对象共享。
+在 macOS arm64 分别安装生成的 values、io 和 python_io wheel，使用 CPython 3.11 到 3.15 运行 Python 测试。在 Linux x86-64 使用 CPython 3.14。测试程序从已安装包导入，运行期只依赖 Python 标准库和随包原生文件。另在 macOS 将两个独立构建的包同时导入，多个线程各自执行 `asyncio.run`，验证按值嵌套调用和垃圾回收。这个实验不涵盖跨 runtime 的对象共享。
+
+python_io 在两个平台都从 sdist 构建并在独立环境安装，Linux 还验证了 auditwheel 生成的 manylinux_2_38_x86_64 包。用 strace 跟踪该包的 18 项测试，观察到 epoll 和 pidfd 操作，未观察到 `io_uring_setup` 或 `io_uring_enter`。取消场景覆盖读取过程中取消、取消后才交付的连接与临时文件，检查已完成的读取进度和清理结果。额外在两个平台上各运行 80 组 TCP、UDP 与取消操作，结束后打开的 fd 数量与开始时相同。四个线程分别运行自己的 asyncio 循环也通过了验证。
 
 ## 范围
 
-- [Python 提供整套 I/O 服务](IO.md#pythoneventloop) 仍是设计。现有实现提供原生 I/O 和双向主循环，纯任务树及显式回调只用 core。
+- [Python 提供 I/O](IO.md#pythoneventloop) 使用宿主的 asyncio 循环。终端和伪终端的控制操作仍使用平台库。第三方 asyncio 循环未验证。
 - 两个独立 wheel 不应交换 Scoop 的受管对象或句柄。未验证的系统、交叉编译和解释器嵌入见[打包约束](WHEELS.md)和[宿主说明](SCOOP-HOST.md)。
 - [声明选择](LSP-QUERY.md)与[类型规则](BINDINGS.md)区分查询范围和自动映射范围。需要业务语义的声明由库作者提供公开包装函数。

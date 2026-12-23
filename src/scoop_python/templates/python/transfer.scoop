@@ -1,0 +1,83 @@
+package scoopy.bridge
+
+import scoop.platform.io.WriteZeroException
+import scoop.platform.memory.NativeByteBuffer
+import scoop.platform.memory.NativeByteBorrow
+
+private fun borrow(buffer: NativeByteBuffer, count: Long, writing: Boolean): NativeByteBorrow {
+    @Unsafe {
+        return if (writing) buffer.borrowReadable(count) else buffer.borrowWritable(count)
+    }
+}
+
+// Only copied bytes travel through Python. Retire the borrow after committing
+// the real prefix, even if a cancellation won while a worker was in a syscall.
+internal suspend fun Owner.read(
+    slot: Slot,
+    name: String,
+    data: Writer,
+    buffer: NativeByteBuffer,
+    count: Long
+): (Long, Reader) {
+    val borrow = borrow(buffer, count, false)
+    var actual = 0L
+    try {
+        if (count == 0L) return (0L, Reader([]))
+        data.word(count.toULong())
+        val reply = loop.exchange(data, Some(slot))
+        if (reply.status == 0) {
+            val bytes = reply.input.bytes()
+            if (bytes.size > count) throw IllegalStateException(Some("oversized I/O reply"))
+            if (bytes.size > 0L) {
+                @Unsafe {
+                    val pointer = borrow.pointer()!!
+                    while (actual < bytes.size) {
+                        pointer.store(actual, bytes[actual])
+                        actual += 1L
+                    }
+                }
+            }
+        }
+        return (actual, reply.result(name, detail))
+    } finally {
+        @Unsafe {
+            borrow.complete(actual)
+        }
+    }
+}
+
+internal suspend fun Owner.write(
+    slot: Slot,
+    name: String,
+    data: Writer,
+    buffer: NativeByteBuffer,
+    count: Long,
+    packet: Boolean = false
+): Long {
+    val borrow = borrow(buffer, count, true)
+    var actual = 0L
+    try {
+        if (!packet && count == 0L) return 0L
+        val length = if (!packet && count > 1048576L) 1048576L else count
+        data.word(length.toULong())
+        if (length > 0L) {
+            @Unsafe {
+                val pointer = borrow.pointer()!!
+                var i = 0L
+                while (i < length) {
+                    data.data.add(pointer.load(i))
+                    i += 1L
+                }
+            }
+        }
+        val reply = loop.exchange(data, Some(slot))
+        if (reply.status == 0) actual = reply.input.word().toLong()
+        reply.result(name, detail)
+        if (count > 0L && actual == 0L) throw WriteZeroException()
+        return actual
+    } finally {
+        @Unsafe {
+            borrow.complete(actual)
+        }
+    }
+}

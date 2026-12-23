@@ -1,0 +1,106 @@
+package scoopy.bridge
+
+import scoop.asyncio.*
+import scoop.platform.system.OsString
+
+// Slot masks: input 1, output 2, exclusive 3, resize 4, shared wait 0.
+internal class Slot(val mask: Int) {
+    private var pending: PendingIo? = None
+    private var stopped = false
+
+    fun attach(value: PendingIo) {
+        if (stopped) throw IoClosedException()
+        pending = Some(value)
+    }
+    fun detach() {
+        pending = None
+    }
+    fun stop() {
+        stopped = true
+        pending?.stopForClose()
+    }
+}
+
+internal class Owner(
+    val loop: PythonLoop,
+    val id: ULong,
+    val detail: OsString? = None,
+    private val release: (suspend () -> Unit)? = None
+) : AsyncCloseable {
+    private val active = ArrayList<Slot>()
+    private val closers = ArrayList<Continuation<Unit>>()
+    private var drained: Continuation<Unit>? = None
+    var closed = false
+    var closing = false
+
+    init {
+        loop.resources.add(this)
+    }
+
+    fun message(name: String): Writer {
+        val data = request(name)
+        data.word(id)
+        return data
+    }
+
+    suspend fun <T> use(mask: Int, cleanup: Boolean = false, body: suspend (Slot) -> T): T {
+        loop.requireJob(!cleanup)
+        if (closing) throw IoClosedException()
+        for (other in active)
+            if ((other.mask and mask) != 0)
+                throw IllegalStateException(Some("concurrent operation on I/O resource"))
+        val slot = Slot(mask)
+        active.add(slot)
+        try {
+            return body(slot)
+        } finally {
+            var i = 0L
+            while (active[i] !== slot)
+                i += 1L
+            active.removeAt(i)
+            if (active.size == 0L) drained?.resume(Unit)
+        }
+    }
+
+    suspend fun control(name: String, data: Writer): Reader = use<Reader>(3) { slot ->
+        loop.exchange(data, Some(slot)).result(name, detail)
+    }
+
+    public override suspend fun close() {
+        loop.requireJob(false)
+        if (closed) return
+        if (closing) {
+            suspendCoroutine<Unit> { next -> closers.add(next) }
+            return
+        }
+        closing = true
+        for (slot in active)
+            slot.stop()
+        if (active.size != 0L) suspendCoroutine<Unit> { next -> drained = Some(next) }
+        drained = None
+        var failure: Throwable? = None
+        try {
+            when (release) {
+                case Some(val action) -> nonCancellableScope<Unit> { action() }
+
+                case None -> {
+                    loop.exchange(message("close"), cleanup = true).result("close", detail);
+                    Unit
+                }
+            }
+        } catch (error: Throwable) {
+            failure = Some(error)
+            throw error
+        } finally {
+            closed = true
+            loop.forget(this)
+            for (next in closers) {
+                when (failure) {
+                    case Some(val error) -> next.resumeWithException(error)
+                    case None -> next.resume(Unit)
+                }
+            }
+            closers.clear()
+        }
+    }
+}

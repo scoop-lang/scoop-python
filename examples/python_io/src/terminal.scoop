@@ -1,0 +1,62 @@
+package demo.python_io
+
+import scoop.asyncio.*
+import scoop.platform.fs.Path
+import scoop.platform.memory.NativeByteBuffer
+import scoop.platform.process.*
+import scoop.platform.system.OsString
+import scoop.time.Duration
+
+context(loop: EventLoop)
+public suspend fun child(): Array<Byte> = coroutineScope<Array<Byte>> {
+    val cmd = command(Path.fromString("/bin/sh")) {
+        arg(OsString.fromString("-c"))
+        arg(OsString.fromString("read line; stty size; echo done; exit 7"))
+    }
+    val pty = loop.spawnPty(cmd, 40L, 20L)
+    val input = NativeByteBuffer.allocate(1L)
+    try {
+        val pending = async { pty.wait() }
+        yieldCoroutine()
+        pending.cancel()
+        pending.join()
+        val wait = async { pty.wait() }
+        val read = async { pty.readAllBytes() }
+        pty.resize(59L, 21L)
+        input.writeByte(13)
+        pty.writeFully(input)
+        pty.flush()
+        if (wait.await() != ExitStatus.Exited(7) || pty.wait() != ExitStatus.Exited(7))
+            throw IllegalStateException(Some("unexpected child exit"))
+        return@coroutineScope read.await()
+    } finally {
+        input.close()
+        pty.close()
+    }
+}
+
+context(loop: EventLoop)
+public suspend fun terminal(): Boolean {
+    val tty = loop.openTty()
+    val data = NativeByteBuffer.allocate(4L)
+    try {
+        tty.enableRawMode()
+        if (!tty.isRawMode() || tty.size().columns != 80L) return false
+        if (tty.receive(data, 1L, Some(Duration.milliseconds(5L))) != TtyRead.TimedOut) return false
+        data.writeByte(82)
+        tty.writeFully(data)
+        tty.flush()
+        data.clear()
+        val limit = Some(Duration.seconds(3L))
+        if (tty.receive(data, 1L, limit) != TtyRead.Resize(91L, 23L)) return false
+        if (tty.receive(data, 1L, limit) != TtyRead.Bytes(1L)) return false
+        if (data.readByte() != 120.toByte()) return false
+        tty.disableRawMode()
+        if (tty.isRawMode()) return false
+        tty.enableRawMode()
+    } finally {
+        data.close()
+        tty.close()
+    }
+    return tty.isClosed
+}

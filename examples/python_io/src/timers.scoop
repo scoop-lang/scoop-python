@@ -1,0 +1,52 @@
+package demo.python_io
+
+import scoop.asyncio.*
+import scoop.time.Duration
+
+public suspend fun implicit(): Boolean {
+    val loop = contextOrNone<EventLoop>()!!
+    loop.sleep(Duration.ZERO)
+    return loop.executor === currentCoroutineExecutorOrNone()!!
+}
+
+private fun <T> absent(value: T?): Boolean = when (value) {
+    case Some(_) -> false
+    case None -> true
+}
+
+context(loop: EventLoop)
+public suspend fun timers(): Boolean {
+    val fired = AtomicBoolean(false)
+    val bad = AtomicBoolean(false)
+    val timer = loop.schedule(Duration.ZERO) { _ -> bad.store(true) }
+    timer.dispose()
+    timer.dispose()
+    loop.schedule(Duration.days(1L)) { _ -> bad.store(true) }
+    coroutineScope<Unit> {
+        val child = launch suspend {
+            loop.schedule(Duration.milliseconds(10L)) { _ -> bad.store(true) }
+            loop.sleep(Duration.days(1L))
+        }
+        yieldCoroutine()
+        child.cancel()
+        child.join()
+    }
+    loop
+        .schedule(Duration.ZERO) { error ->
+            fired
+                .store(
+                    absent(error) &&
+                        absent(contextOrNone<EventLoop>()) &&
+                        absent(currentJobOrNone())
+                )
+        }
+    if (fired.load()) return false
+    loop.sleep(Duration.milliseconds(20L))
+    return fired.load() && !bad.load()
+}
+
+context(loop: EventLoop)
+public suspend fun failedTimer() {
+    loop.schedule(Duration.ZERO) { _ -> throw IllegalStateException(Some("notification failed")) }
+    loop.sleep(Duration.days(1L))
+}

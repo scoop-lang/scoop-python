@@ -1,0 +1,94 @@
+package demo.python_io
+
+import scoop.asyncio.*
+import scoop.platform.fs.*
+import scoop.platform.memory.NativeByteBuffer
+import scoop.platform.system.*
+
+private fun raw(bytes: Array<Byte>): Path = Path.fromOsString(OsString.fromByteArray(bytes))
+
+context(loop: EventLoop)
+public suspend fun files(directory: Array<Byte>, bytes: Array<Byte>): Array<Byte> {
+    val base = raw(directory)
+    loop.createDirectories(base, 0x1c0)
+    val temp = loop.createTempFile(Some(base), "example-")
+    val file = temp.file
+    val buffer = NativeByteBuffer.allocate(bytes.size)
+    try {
+        buffer.writeBytes(bytes)
+        file.writeFully(buffer)
+        file.flush()
+        file.syncData()
+        file.truncate(bytes.size - 1L)
+        if (file.position() != bytes.size || file.size() != bytes.size - 1L)
+            throw IllegalStateException(Some("wrong file position"))
+        file.seek(0L)
+        file.syncAll()
+    } finally {
+        buffer.close()
+        temp.close()
+    }
+    val path = base.resolve(Path.fromString("destination"))
+    val target = loop.openFile(path, OpenOptions(write = true, createNew = true))
+    target.close()
+    try {
+        loop.moveFile(temp.path, path)
+        throw IllegalStateException(Some("unexpected overwrite"))
+    } catch (error: PlatformException) {
+        if (error.kind != PlatformErrorKind.AlreadyExists) throw error
+    }
+    loop.moveFile(temp.path, path, true)
+    val cursor = loop.openDirectory(base)
+    val entry = cursor.next()!!
+    if (entry.path != path || loop.metadata(path).size != bytes.size - 1L)
+        throw IllegalStateException(Some("unexpected directory entry"))
+    cursor.next()
+    cursor.next()
+    cursor.close()
+    val reader = loop.openFile(path)
+    val result = reader.readAllBytes()
+    reader.close()
+    loop.deleteFile(path)
+    return result
+}
+
+context(loop: EventLoop)
+public suspend fun symlink(path: Array<Byte>): Boolean = loop.metadata(raw(path), false).kind ==
+    FileKind.SymbolicLink &&
+    loop.metadata(raw(path), true).kind ==
+    FileKind.Regular
+
+context(loop: EventLoop)
+public suspend fun missing(path: Array<Byte>): Boolean {
+    try {
+        loop.openFile(raw(path))
+        return false
+    } catch (error: PlatformException) {
+        return error.kind ==
+            PlatformErrorKind.NotFound &&
+            error.nativeError!!.domain ==
+            NativeErrorDomain.PosixErrno &&
+            error.context!! ==
+            raw(path).toOsString() &&
+            error.operation ==
+            "file open"
+    }
+}
+
+context(loop: EventLoop)
+public suspend fun slowRead(path: Array<Byte>, progress: (Long) -> Unit) {
+    val file = loop.openFile(raw(path))
+    val buffer = NativeByteBuffer.allocate(413L)
+    try {
+        file.readInto(buffer, 413L)
+    } finally {
+        progress(buffer.writePosition)
+        buffer.close()
+        file.close()
+    }
+}
+
+context(loop: EventLoop)
+public suspend fun temporary(path: Array<Byte>) {
+    loop.createTempFile(Some(raw(path)))
+}

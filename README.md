@@ -92,17 +92,35 @@ I/O 示例和 selector 探针使用 `scoop.asyncio 0.1.7` 的 `EventLoop.connect
 ```sh
 scoopy test examples/values
 scoopy test examples/io
+scoopy test examples/python_io
 scoopy check examples/calc
 python -m unittest discover -s tests
 ```
 
 - [基础类型、容器、重载和回调](examples/values/) 覆盖边界值、并发、嵌套、异常和双向取消。纯挂起调用由 Python 调度 Scoop 任务树。
 - [原生 I/O](examples/io/) 通过 `context(loop: EventLoop)` 自动接入 Scoop 事件循环。Python 保持主循环，Scoop 负责原生定时器、DNS 和 TCP。需要支持 `add_reader` 的 Python 事件循环。
+- [Python I/O](examples/python_io/) 由调用方的 asyncio 循环实现桌面 `EventLoop`。示例包含 TCP、UDP、文件、TTY 和 PTY。
 - [直接绑定 C 导出](examples/calc/) 和[监听 selector 的探针](examples/selector/) 展示已有动态库的打包方式。
+
+### 用 Python asyncio 实现 Scoop EventLoop
+
+普通库依赖 `scoop:scoop.asyncio` 0.1.7。要让它使用调用方的 Python 循环，在 `pyproject.toml` 已有的 `[tool.hatch.build.targets.wheel.hooks.scoop]` 下添加 `io = "python"`。Scoop 代码继续使用 `context(loop: EventLoop)`，Python 函数签名中省去这个参数。每次挂起调用都有独立的资源和取消作用域。详见[配置、接口对应关系和取消规则](docs/IO.md)。
+
+执行 `scoopy develop examples/python_io` 后即可运行以下代码。
+
+```python
+import asyncio
+import python_io
+
+async def lookup(value):
+    return value + 2
+
+assert asyncio.run(python_io.delayed(40, 1, lookup)) == 42
+```
 
 ### 用 Scoop 驱动 Python async
 
-带有 `EventLoop` 上下文的包还提供 [`run_with_scoop`](docs/SCOOP-HOST.md)。在尚未启动事件循环的线程调用它，Scoop 会负责阻塞等待。以下示例需要先执行 `scoopy develop examples/io`。
+使用默认的 `io = "native"` 时，带有 `EventLoop` 上下文的包还提供 [`run_with_scoop`](docs/SCOOP-HOST.md)。在尚未启动事件循环的线程调用它，Scoop 会负责阻塞等待。以下示例需要先执行 `scoopy develop examples/io`。
 
 ```python
 import asyncio

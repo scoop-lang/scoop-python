@@ -10,7 +10,7 @@ from pathlib import Path
 
 from scoop_python._wire import decode, encode
 from scoop_python.model import functions, value_type
-from scoop_python.project import project_config
+from scoop_python.project import prepare, project_config
 
 
 class ProjectTest(unittest.TestCase):
@@ -47,6 +47,17 @@ class ProjectTest(unittest.TestCase):
         meta = tomllib.loads((self.root / "pyproject.toml").read_text())
         self.assertEqual(meta["project"]["version"], "2.0.1")
         self.assertFalse((self.root / "src").exists())
+
+    def test_io_requires_a_library_with_asyncio(self):
+        work = self.root / "consumer"
+        with self.assertRaisesRegex(ValueError, "io must be"):
+            prepare({"io": "typo"}, self.root, work)
+        config = {"module": "demo", "io": "python", "exports": "*"}
+        examples = Path(__file__).resolve().parents[1] / "examples"
+        with self.assertRaisesRegex(ValueError, "ordinary Scoop library"):
+            prepare(config, examples / "calc", work)
+        with self.assertRaisesRegex(ValueError, "scoop:scoop.asyncio"):
+            prepare(config, examples / "values", work)
 
     def test_generate_and_invoke_bindings(self):
         project = self.root / "guest"
@@ -104,6 +115,7 @@ assert asyncio.run(guest.score('Scoop', lookup)) == 42
                 "async def score(name: str, lookup: Callable[[str], Awaitable[int]]) -> int", stub
             )
             self.assertNotIn("your_scores/_host.py", archive.namelist())
+            self.assertNotIn("your_scores/_asyncio.py", archive.namelist())
             self.assertIn("your_scores/py.typed", archive.namelist())
 
     def test_entry_point(self):

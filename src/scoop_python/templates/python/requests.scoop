@@ -1,0 +1,136 @@
+package scoopy.bridge
+
+import scoop.asyncio.*
+import scoop.platform.system.*
+import scoop.time.Duration
+
+internal fun request(name: String): Writer {
+    val w = Writer()
+    w.string(name)
+    return w
+}
+
+internal fun Writer.flag(value: Boolean) {
+    word(if (value) 1uL else 0uL)
+}
+
+internal fun Writer.duration(value: Duration) {
+    if (value < Duration.ZERO) throw IllegalArgumentException(Some("negative timer duration"))
+    word(value.floorSeconds.toULong())
+    word(value.nanosecondsOfSecond.toULong())
+}
+
+internal fun systemError(
+    name: String,
+    code: Int,
+    detail: OsString? = None
+): Throwable {
+    val native = NativeError(NativeErrorDomain.PosixErrno, code)
+    return PlatformException(name, native.kind, Some(native), detail)
+}
+
+private const val PENDING: Int = 0
+
+private const val CANCELLED: Int = 1
+
+private const val CLOSED: Int = 2
+
+private const val COMPLETED: Int = 3
+
+internal class Reply(val status: Int, val input: Reader, private val choice: Int) {
+    val completed: Boolean get() = choice == COMPLETED
+    fun interruption(): Throwable = if (choice == CLOSED)
+        IoClosedException()
+    else
+        CancellationException()
+
+    fun result(name: String, detail: OsString? = None): Reader {
+        if (!completed) throw interruption()
+        if (status == 0) return input
+        if (status == -4) throw systemError(name, input.word().toInt(), detail)
+        if (status == -5) {
+            val code = input.word().toInt()
+            val cause = input.word().toInt()
+            val native = NativeError(
+                NativeErrorDomain.AddressResolution,
+                code,
+                if (cause == 0) None else Some(cause)
+            )
+            throw PlatformException(name, native.kind, Some(native), detail)
+        }
+        if (status == -3) throw IllegalArgumentException(Some(input.string()))
+        throw failure(status)
+    }
+}
+
+// The cancellation hook may run on a worker. Only the owner consumes the reply.
+// Keep the ticket alive until the actual operation has retired, even on cancel.
+internal class PendingIo(private val channel: Channel) : Disposable {
+    private val choice = AtomicInt(PENDING)
+    private var listener: Disposable? = None
+    private var stop: (() -> Unit)? = None
+
+    fun start(data: Writer, job: Job?, done: (Reply) -> Unit) {
+        val action = Ticket { status, input ->
+            choice.compareAndSet(PENDING, COMPLETED)
+            listener?.dispose()
+            done(Reply(status, input, choice.load()))
+        }
+        @Unsafe {
+            val ticket = getGcHandle(action)
+            stop = Some({ channel.notify(9, 0, ticket, Writer()) })
+            channel.notify(8, 0, ticket, data)
+        }
+        when (job) {
+            case Some(val j) -> listener = Some(j.invokeOnCancellation { _ -> dispose() })
+            case None -> {}
+        }
+    }
+
+    fun stopForClose() {
+        if (choice.compareAndSet(PENDING, CLOSED)) stop!!()
+    }
+
+    public override fun dispose() {
+        if (choice.compareAndSet(PENDING, CANCELLED)) stop!!()
+    }
+}
+
+internal suspend fun PythonLoop.exchange(
+    data: Writer,
+    active: Slot? = None,
+    cleanup: Boolean = false
+): Reply {
+    val job = requireJob(!cleanup)
+    val pending = PendingIo(channel)
+    active?.attach(pending)
+    try {
+        return suspendCoroutine<Reply> { next ->
+            pending.start(data, if (cleanup) None else Some(job)) { reply -> next.resume(reply) }
+        }
+    } finally {
+        active?.detach()
+    }
+}
+
+internal suspend fun PythonLoop.acquire(
+    name: String,
+    data: Writer,
+    detail: OsString? = None,
+    active: Slot? = None
+): Reader {
+    val reply = exchange(data, active)
+    // A worker or an accept may have handed us a resource after cancellation.
+    if (reply.status == 0 && !reply.completed) {
+        val abandon = request("abandon")
+        abandon.word(reply.input.word())
+        val error = reply.interruption()
+        try {
+            exchange(abandon, cleanup = true).result("close", detail)
+        } catch (cleanup: Throwable) {
+            throw ResourceUseException(error, cleanup)
+        }
+        throw error
+    }
+    return reply.result(name, detail)
+}

@@ -1,0 +1,164 @@
+package scoopy.bridge
+
+import scoop.asyncio.*
+import scoop.platform.memory.NativeByteBuffer
+import scoop.platform.process.*
+import scoop.platform.time.MonotonicTimeSource
+import scoop.time.Duration
+
+@CLayout
+private struct Opened(val pointer: Ptr<Unit>?, val fd: Int, val resize: Int, val error: Int)
+
+@CLayout
+private struct Dimensions(
+    val columns: Long,
+    val rows: Long,
+    val width: Long,
+    val height: Long,
+    val error: Int
+)
+
+@Extern(name = "scoopy_open_terminal")
+private fun terminalOpen(): Opened
+
+@Extern(name = "scoopy_terminal_close")
+private fun terminalClose(pointer: Ptr<Unit>): Int
+
+@Extern(name = "scoopy_terminal_size")
+private fun terminalSize(pointer: Ptr<Unit>): Dimensions
+
+@Extern(name = "scoopy_terminal_raw")
+private fun terminalRaw(pointer: Ptr<Unit>, enable: Boolean): Int
+
+@Extern(name = "scoop_terminal_raw_enabled")
+private fun terminalIsRaw(pointer: Ptr<Unit>): Boolean
+
+@Extern(name = "scoopy_drain_resize")
+private fun drainResize(pointer: Ptr<Unit>): Int
+
+internal fun checkTerminal(name: String, code: Int) {
+    if (code != 0) throw systemError(name, code)
+}
+
+internal suspend fun PythonLoop.openTerminal(): AsyncTty {
+    val job = requireJob()
+    val result = blocking<Opened> {
+        @Unsafe {
+            return@blocking terminalOpen()
+        }
+    }
+    checkTerminal("TTY open", result.error)
+    val pointer = result.pointer!!
+    val owner = Owner(
+        this,
+        result.fd.toULong(),
+        release = Some(
+            {
+                val status = blocking<Int> {
+                    @Unsafe {
+                        return@blocking terminalClose(pointer)
+                    }
+                }
+                checkTerminal("TTY close", status)
+            }
+        )
+    )
+    try {
+        job.ensureActive()
+        return Tty(owner, pointer, result.resize, dimensions(pointer))
+    } catch (error: Throwable) {
+        owner.close()
+        throw error
+    }
+}
+
+private fun dimensions(pointer: Ptr<Unit>): TtySize {
+    @Unsafe {
+        val value = terminalSize(pointer)
+        checkTerminal("TTY size", value.error)
+        return TtySize(value.columns, value.rows, value.width, value.height)
+    }
+}
+
+private class Tty(
+    private val owner: Owner,
+    private val pointer: Ptr<Unit>,
+    private val resize: Int,
+    private var last: TtySize
+) : AsyncTty {
+    private var ended = false
+    public override val isClosed: Boolean get() = owner.closed
+
+    public override suspend fun receive(
+        buffer: NativeByteBuffer,
+        count: Long,
+        timeout: Duration?
+    ): TtyRead = owner
+        .use<TtyRead>(1) { slot ->
+            val start = MonotonicTimeSource.markNow()
+            if (timeout != None && timeout!! < Duration.ZERO)
+                throw IllegalArgumentException(Some("negative TTY timeout"))
+            while (true) {
+                val data = owner.message("tty")
+                data.word(resize.toULong())
+                data.flag(timeout != None)
+                if (timeout != None) {
+                    val left = timeout!! - (MonotonicTimeSource.markNow() - start)
+                    data.duration(if (left < Duration.ZERO) Duration.ZERO else left)
+                }
+                data.flag(ended)
+                val(n, input) = owner.read(slot, "TTY receive", data, buffer, count)
+                if (n > 0L || count == 0L) return@use TtyRead.Bytes(n)
+                val state = input.word()
+                if (state == 0uL) {
+                    ended = true
+                    return@use TtyRead.End
+                }
+                if (state == 1uL) return@use TtyRead.TimedOut
+                @Unsafe {
+                    checkTerminal("TTY resize", drainResize(pointer))
+                }
+                val current = dimensions(pointer)
+                if (last.columns != current.columns || last.rows != current.rows) {
+                    last = current
+                    return@use TtyRead.Resize(current.columns, current.rows)
+                }
+            }
+        }
+
+    public override suspend fun size(): TtySize = owner.use<TtySize>(3) { _ -> dimensions(pointer) }
+
+    public override suspend fun isRawMode(): Boolean = owner
+        .use<Boolean>(3, true) { _ ->
+            @Unsafe {
+                return@use terminalIsRaw(pointer)
+            }
+        }
+
+    private suspend fun raw(enable: Boolean) {
+        owner
+            .use<Unit>(3, !enable) { _ ->
+                @Unsafe {
+                    checkTerminal("TTY raw mode", terminalRaw(pointer, enable))
+                }
+            }
+    }
+    public override suspend fun enableRawMode() {
+        raw(true)
+    }
+    public override suspend fun disableRawMode() {
+        raw(false)
+    }
+
+    public override suspend fun writeFrom(buffer: NativeByteBuffer, count: Long): Long = owner
+        .use<Long>(2) { slot ->
+            owner.write(slot, "TTY write", owner.message("fdWrite"), buffer, count)
+        }
+
+    public override suspend fun flush() {
+        owner.use<Unit>(2) { _ -> Unit }
+    }
+    public override suspend fun close() {
+        owner.close()
+    }
+}

@@ -1,0 +1,125 @@
+package scoopy.bridge
+
+import scoop.asyncio.*
+import scoop.platform.memory.NativeByteBuffer
+import scoop.platform.process.*
+
+@CLayout
+private struct WaitResult(val status: Long, val error: Int)
+
+@Extern(name = "scoopy_pty_fd")
+private fun master(pointer: Ptr<Unit>): Int
+
+@Extern(name = "scoopy_pty_pid")
+private fun pid(pointer: Ptr<Unit>): Int
+
+@Extern(name = "scoopy_try_wait")
+private fun tryWait(pointer: Ptr<Unit>): WaitResult
+
+@Extern(name = "scoop_platform_pty_resize")
+private fun resizeChild(pointer: Ptr<Unit>, columns: Int, rows: Int): Int
+
+@Extern(name = "scoop_platform_pty_close")
+private fun closeChild(pointer: Ptr<Unit>): Int
+
+internal suspend fun PythonLoop.openChild(
+    command: Command,
+    columns: Long,
+    rows: Long,
+    searchPath: Boolean
+): AsyncPty {
+    val job = requireJob()
+    val pointer = blocking<Ptr<Unit>> {
+        @Unsafe {
+            return@blocking command.spawnPtyNative(columns, rows, searchPath)
+        }
+    }
+    @Unsafe {
+        val owner = Owner(
+            this,
+            master(pointer).toULong(),
+            release = Some(
+                {
+                    val code = blocking<Int> {
+                        @Unsafe {
+                            return@blocking closeChild(pointer)
+                        }
+                    }
+                    checkTerminal("PTY close", code)
+                }
+            )
+        )
+        try {
+            job.ensureActive()
+            return Child(owner, pointer, pid(pointer))
+        } catch (error: Throwable) {
+            owner.close()
+            throw error
+        }
+    }
+}
+
+private class Child(
+    private val owner: Owner,
+    private val pointer: Ptr<Unit>,
+    private val process: Int
+) : AsyncPty {
+    private var status: ExitStatus? = None
+
+    public override suspend fun wait(): ExitStatus = owner
+        .use<ExitStatus>(0) { slot ->
+            while (status == None) {
+                @Unsafe {
+                    val result = tryWait(pointer)
+                    checkTerminal("PTY wait", result.error)
+                    if (result.status >= 0L) {
+                        val code = result.status.toInt()
+                        status = Some(
+                            if (code < 256)
+                                ExitStatus.Exited(code)
+                            else
+                                ExitStatus.Signaled(code - 256)
+                        )
+                    }
+                }
+                if (status == None) {
+                    val data = request("child")
+                    data.word(process.toULong())
+                    owner.loop.exchange(data, Some(slot)).result("PTY wait")
+                }
+            }
+            status!!
+        }
+
+    public override suspend fun resize(columns: Long, rows: Long) {
+        requirePtySize(columns, rows)
+        owner
+            .use<Unit>(4) { _ ->
+                val code = blocking<Int> {
+                    @Unsafe {
+                        return@blocking resizeChild(pointer, columns.toInt(), rows.toInt())
+                    }
+                }
+                owner.loop.requireJob()
+                if (owner.closing) throw IoClosedException()
+                checkTerminal("PTY resize", code)
+            }
+    }
+
+    public override suspend fun readInto(buffer: NativeByteBuffer, count: Long): Long = owner
+        .use<Long>(1) { slot ->
+            val(n, _) = owner.read(slot, "PTY read", owner.message("pty"), buffer, count)
+            n
+        }
+
+    public override suspend fun writeFrom(buffer: NativeByteBuffer, count: Long): Long = owner
+        .use<Long>(2) { slot ->
+            owner.write(slot, "PTY write", owner.message("fdWrite"), buffer, count)
+        }
+    public override suspend fun flush() {
+        owner.use<Unit>(2) { _ -> Unit }
+    }
+    public override suspend fun close() {
+        owner.close()
+    }
+}

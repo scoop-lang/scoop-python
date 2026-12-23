@@ -121,12 +121,17 @@ def project_config(root):
 
 
 def prepare(config, root, work, *, inspect_only=False):
+    if config.get("io", "native") not in ("native", "python"):
+        raise ValueError("io must be 'native' or 'python'")
+    python_io = config.get("io") == "python"
     driver = config.get("driver") or os.environ.get("SCOOP_DRIVER", "scoop")
     cone = (root / config.get("cone", ".")).resolve()
     if cone.is_dir():
         cone = cone / "Cone.toml"
     kind = tomllib.loads(cone.read_text(encoding="utf-8"))["cone"]["kind"]
     if kind == "dynamic-library":
+        if python_io:
+            raise ValueError("io = 'python' requires an ordinary Scoop library")
         if inspect_only:
             raise ValueError("export inspection requires an ordinary library")
         return _build(driver, cone.parent, kind), None
@@ -134,6 +139,17 @@ def prepare(config, root, work, *, inspect_only=False):
         raise ValueError(f"{cone}: expected library or dynamic-library, got {kind}")
     module = identifier(config.get("module"))
     built = _build(driver, cone.parent, "artifact")
+    if python_io:
+        target = built["target"]
+        if not target.endswith(("-apple-darwin", "-unknown-linux-gnu")):
+            raise ValueError(
+                f"Python asyncio I/O requires a macOS or Linux glibc target, got {target}"
+            )
+        if not any(
+            d["coordinate"]["group"] == "scoop" and d["coordinate"]["name"] == "scoop.asyncio"
+            for d in built["dependencies"]
+        ):
+            raise ValueError("io = 'python' requires a dependency on scoop:scoop.asyncio")
     args = _consumer(work, module, built)
     sibling = Path(shutil.which(driver) or driver).with_name("scoop-lsp")
     server = (
@@ -146,5 +162,7 @@ def prepare(config, root, work, *, inspect_only=False):
     if inspect_only:
         return result, None
     selected = functions(result, entries)
-    write_cone(work / "src", selected)
+    if python_io and not any(f.suspend for f in selected):
+        raise ValueError("io = 'python' requires at least one suspend export")
+    write_cone(work / "src", selected, python_io=python_io)
     return _build(driver, work, "dynamic-library", args), selected

@@ -1,6 +1,6 @@
 # Scoop 驱动 Python async
 
-包含 `context(loop: EventLoop)` 挂起入口的 wheel 会生成 `run_with_scoop(main)`。传入一个无参数的异步函数，返回它的结果或重新抛出异常。若当前线程已有运行中的 Python 事件循环，应直接 `await` 生成的函数。
+默认原生后端下，包含 `context(loop: EventLoop)` 挂起入口的 wheel 会生成 `run_with_scoop(main)`。传入一个无参数的异步函数，返回它的结果或重新抛出异常。若当前线程已有运行中的 Python 事件循环，应直接 `await` 生成的函数。
 
 ```python
 import asyncio

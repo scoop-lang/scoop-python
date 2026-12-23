@@ -29,6 +29,10 @@ def word(value):
     return value.to_bytes(8, "little", signed=value < 0)
 
 
+def blob(value):
+    return word(len(value)) + value
+
+
 def encode(spec, value):
     name, *args = spec
     if name in _INTEGERS:
@@ -64,7 +68,7 @@ def encode(spec, value):
             if not isinstance(value, (bytes, bytearray, memoryview)):
                 raise TypeError("expected bytes, bytearray or memoryview")
             data = bytes(value)
-        return word(len(data)) + data
+        return blob(data)
     if name == "Option":
         return word(0) if value is None else word(1) + encode(args[0], value)
     if name == "Tuple":

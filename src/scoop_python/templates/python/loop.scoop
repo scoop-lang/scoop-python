@@ -1,0 +1,227 @@
+package scoopy.bridge
+
+import scoop.asyncio.*
+import scoop.platform.concurrent.currentThreadId
+import scoop.platform.env.temporaryDirectory
+import scoop.platform.fs.*
+import scoop.platform.native.*
+import scoop.platform.net.*
+import scoop.platform.process.Command
+import scoop.platform.system.*
+import scoop.time.Duration
+
+internal fun launchPython(channel: Channel, block: suspend (EventLoop) -> Writer) {
+    launchCall(channel) {
+        val loop = PythonLoop(channel, currentCoroutineExecutorOrNone()!!)
+        val binding: EventLoop = loop
+        context(binding) {
+            loop.useAsync { _ -> loop.runTree(block) }
+        }
+    }
+}
+
+internal class PythonLoop(val channel: Channel, private val dispatcher: CoroutineExecutor) :
+    EventLoop,
+    AsyncCloseable {
+    private val thread = currentThreadId()
+    private var running = true
+    private var root: Job? = None
+    private var notificationFailure: Throwable? = None
+    val resources = ArrayList<Owner>()
+
+    suspend fun runTree(block: suspend (EventLoop) -> Writer): Writer {
+        val loop = this
+        try {
+            return coroutineScope<Writer> {
+                loop.root = Some(job)
+                block(loop)
+            }
+        } catch (error: CancellationException) {
+            throw (notificationFailure ?: error)
+        } finally {
+            root = None
+        }
+    }
+
+    public override val executor: CoroutineExecutor
+        get() {
+            if (!running) throw IllegalStateException(Some("event loop has finished"))
+            return dispatcher
+        }
+
+    fun requireJob(cancellable: Boolean = true): Job {
+        val bound = contextOrNone<EventLoop>() ?: throw IllegalStateException(Some("no event loop"))
+        if (!running || currentThreadId() != thread || bound !== this)
+            throw IllegalStateException(Some("wrong event loop"))
+        val job = currentJobOrNone() ?: throw IllegalStateException(Some("I/O requires a Job"))
+        if (job.isCompleted) throw IllegalStateException(Some("I/O requires an active Job"))
+        if (cancellable) job.ensureActive()
+        return job
+    }
+
+    fun forget(value: Owner) {
+        var i = resources.size - 1L
+        while (resources[i] !== value)
+            i -= 1L
+        resources.removeAt(i)
+    }
+
+    public override suspend fun close() {
+        var first: Throwable? = None
+        while (resources.size > 0L) {
+            try {
+                resources[resources.size - 1L].close()
+            } catch (error: Throwable) {
+                first = Some(first ?: error)
+            }
+        }
+        running = false
+        when (first) {
+            case Some(val error) -> throw error
+            case None -> {}
+        }
+    }
+
+    public override suspend fun sleep(duration: Duration) {
+        val data = request("timer")
+        data.duration(duration)
+        exchange(data).result("sleep")
+    }
+
+    public override fun schedule(duration: Duration, completion: (Throwable?) -> Unit): Disposable {
+        val job = requireJob()
+        val data = request("timer")
+        data.duration(duration)
+        val pending = PendingIo(channel)
+        pending
+            .start(data, Some(job)) { reply ->
+                val tree = root ?: return@start
+                if (reply.completed && reply.status != -1) {
+                    val error: Throwable? = try {
+                        reply.result("timer")
+                        None
+                    } catch (error: Throwable) {
+                        Some(error)
+                    }
+                    // A notification runs in an ordinary C entry. Never let an
+                    // exception cross that boundary or strand a suspended root.
+                    try {
+                        completion(error)
+                    } catch (cause: Throwable) {
+                        notificationFailure = Some(notificationFailure ?: cause)
+                        tree.cancel()
+                    }
+                }
+            }
+        return pending
+    }
+
+    public override suspend fun resolve(host: OsString, port: Int, family: AddressFamily?): Array<
+        SocketAddress
+    > {
+        if (port < 0 || port > 65535) throw IllegalArgumentException(Some("port is out of range"))
+        val data = request("resolve")
+        data.bytes(host.toByteArray())
+        data.word(port.toULong())
+        data
+            .word(
+                when (family) {
+                    case Some(AddressFamily.Ipv4) -> 4uL
+                    case Some(AddressFamily.Ipv6) -> 6uL
+                    case None -> 0uL
+                }
+            )
+        val input = exchange(data).result("resolve", Some(host))
+        return input.list<SocketAddress> { input.address() }.toArray()
+    }
+
+    public override suspend fun connectTcp(address: SocketAddress): AsyncTcpStream {
+        val data = request("connect")
+        data.address(address)
+        return stream(acquire("TCP connect", data))
+    }
+
+    public override suspend fun listenTcp(
+        address: SocketAddress,
+        backlog: Int,
+        reuseAddress: Boolean
+    ): AsyncTcpListener {
+        if (backlog <= 0) throw IllegalArgumentException(Some("backlog must be positive"))
+        val data = request("listen")
+        data.address(address)
+        data.flag(reuseAddress)
+        data.word(backlog.toULong())
+        val input = acquire("TCP listen", data)
+        return Listener(Owner(this, input.word()), input.address())
+    }
+
+    public override suspend fun bindUdp(
+        address: SocketAddress,
+        reuseAddress: Boolean
+    ): AsyncUdpSocket {
+        val data = request("udp")
+        data.address(address)
+        data.flag(reuseAddress)
+        val input = acquire("UDP bind", data)
+        return Udp(Owner(this, input.word()), input.address())
+    }
+
+    public override suspend fun openFile(path: Path, options: OpenOptions): AsyncFile {
+        val data = pathRequest("open", path)
+        data.word(fileOpenFlags(options).toULong())
+        data.word(options.mode.toULong())
+        val detail = Some(path.toOsString())
+        return PythonFile(Owner(this, acquire("file open", data, detail).word(), detail))
+    }
+
+    public override suspend fun metadata(path: Path, followLinks: Boolean): FileMetadata {
+        val data = pathRequest("stat", path)
+        data.flag(followLinks)
+        return exchange(data).result("metadata", Some(path.toOsString())).metadata()
+    }
+
+    public override suspend fun moveFile(
+        source: Path,
+        destination: Path,
+        replaceExisting: Boolean
+    ) {
+        requireJob()
+        // Keep platform's atomic no-replace operation on both systems.
+        blocking { source.moveTo(destination, replaceExisting) }
+        requireJob()
+    }
+
+    public override suspend fun deleteFile(path: Path) {
+        exchange(pathRequest("delete", path)).result("delete", Some(path.toOsString()))
+    }
+
+    public override suspend fun createDirectories(path: Path, mode: Int) {
+        requireFileMode(mode)
+        val data = pathRequest("mkdir", path)
+        data.word(mode.toULong())
+        exchange(data).result("create directory", Some(path.toOsString()))
+    }
+
+    public override suspend fun createTempFile(parent: Path?, prefix: String): TemporaryFile {
+        val base = parent ?: temporaryDirectory()
+        val data = pathRequest("temp", temporaryPathPattern(base, prefix))
+        val input = acquire("create temporary file", data, Some(base.toOsString()))
+        val id = input.word()
+        val path = OsString.fromByteArray(input.bytes())
+        return TemporaryFile(Path.fromOsString(path), PythonFile(Owner(this, id, Some(path))))
+    }
+
+    public override suspend fun openDirectory(path: Path): AsyncDirectoryEntries {
+        val detail = Some(path.toOsString())
+        val input = acquire("open directory", pathRequest("directory", path), detail)
+        return Directory(Owner(this, input.word(), detail), path)
+    }
+
+    public override suspend fun openTty(): AsyncTty = openTerminal()
+    public override suspend fun spawnPty(
+        command: Command,
+        columns: Long,
+        rows: Long,
+        searchPath: Boolean
+    ): AsyncPty = openChild(command, columns, rows, searchPath)
+}

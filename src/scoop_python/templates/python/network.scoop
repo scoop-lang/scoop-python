@@ -1,0 +1,120 @@
+package scoopy.bridge
+
+import scoop.asyncio.*
+import scoop.platform.memory.NativeByteBuffer
+import scoop.platform.net.*
+
+internal fun Writer.address(value: SocketAddress) {
+    bytes(value.address.toByteArray())
+    word(value.address.scopeId.toULong())
+    word(value.port.toULong())
+}
+
+internal fun Reader.address(): SocketAddress {
+    val bytes = bytes()
+    val scope = word().toUInt()
+    return SocketAddress(IpAddress.fromByteArray(bytes, scope), word().toInt())
+}
+
+internal fun PythonLoop.stream(input: Reader): AsyncTcpStream = Tcp(
+    Owner(this, input.word()),
+    input.address(),
+    input.address()
+)
+
+internal class Listener(
+    private val owner: Owner,
+    public override val localAddress: SocketAddress
+) : AsyncTcpListener {
+    public override suspend fun accept(): AsyncTcpStream = owner
+        .use<AsyncTcpStream>(1) { slot ->
+            val result = owner
+                .loop
+                .acquire("TCP accept", owner.message("accept"), active = Some(slot))
+            owner.loop.stream(result)
+        }
+
+    public override suspend fun close() {
+        owner.close()
+    }
+}
+
+private class Tcp(
+    private val owner: Owner,
+    public override val localAddress: SocketAddress,
+    public override val peerAddress: SocketAddress
+) : AsyncTcpStream {
+    private var ended = false
+
+    private fun checkOutput() {
+        if (ended) throw IllegalStateException(Some("TCP output is shut down"))
+    }
+
+    public override suspend fun readInto(buffer: NativeByteBuffer, count: Long): Long = owner
+        .use<Long>(1) { slot ->
+            val(n, _) = owner.read(slot, "TCP read", owner.message("recv"), buffer, count)
+            n
+        }
+
+    public override suspend fun writeFrom(buffer: NativeByteBuffer, count: Long): Long = owner
+        .use<Long>(2) { slot ->
+            checkOutput()
+            owner.write(slot, "TCP write", owner.message("send"), buffer, count)
+        }
+
+    public override suspend fun flush() {
+        owner.use<Unit>(2) { _ -> checkOutput() }
+    }
+
+    public override suspend fun shutdownOutput() {
+        val submitted = AtomicBoolean(false)
+        try {
+            owner
+                .use<Unit>(2) { slot ->
+                    checkOutput()
+                    ended = true
+                    submitted.store(true)
+                    owner
+                        .loop
+                        .exchange(owner.message("shutdown"), Some(slot))
+                        .result("TCP shutdown")
+                    Unit
+                }
+        } catch (error: CancellationException) {
+            if (submitted.load()) owner.close()
+            throw error
+        }
+    }
+
+    public override suspend fun close() {
+        owner.close()
+    }
+}
+
+internal class Udp(
+    private val owner: Owner,
+    public override val localAddress: SocketAddress
+) : AsyncUdpSocket {
+    public override suspend fun sendTo(
+        buffer: NativeByteBuffer,
+        destination: SocketAddress,
+        count: Long
+    ): Long = owner
+        .use<Long>(2) { slot ->
+            val data = owner.message("sendto")
+            data.address(destination)
+            owner.write(slot, "UDP send", data, buffer, count, true)
+        }
+
+    public override suspend fun receiveFrom(buffer: NativeByteBuffer, count: Long): Datagram = owner
+        .use<Datagram>(1) { slot ->
+            if (count <= 0L)
+                throw IllegalArgumentException(Some("UDP receive requires positive capacity"))
+            val(n, input) = owner.read(slot, "UDP receive", owner.message("recvmsg"), buffer, count)
+            Datagram(input.address(), n, input.word() != 0uL)
+        }
+
+    public override suspend fun close() {
+        owner.close()
+    }
+}

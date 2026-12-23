@@ -1,0 +1,91 @@
+package scoopy.bridge
+
+import scoop.asyncio.*
+import scoop.platform.fs.*
+import scoop.platform.memory.NativeByteBuffer
+import scoop.platform.native.*
+import scoop.platform.system.OsString
+
+internal fun pathRequest(name: String, path: Path): Writer {
+    val data = request(name)
+    data.bytes(path.toOsString().toByteArray())
+    return data
+}
+
+internal fun Reader.metadata(): FileMetadata {
+    val value = NativeFileMetadata(
+        word().toInt(), word().toInt(), word().toLong(),
+        word().toLong(), word().toLong(), word().toLong(), word().toLong(),
+        word().toLong(), word().toLong(), word().toLong(), word().toLong()
+    )
+    return decodeFileMetadata(value, 0, None)
+}
+
+internal class PythonFile(private val owner: Owner) : AsyncFile {
+    public override suspend fun readInto(buffer: NativeByteBuffer, count: Long): Long = owner
+        .use<Long>(3) { slot ->
+            val(n, _) = owner.read(slot, "file read", owner.message("read"), buffer, count)
+            n
+        }
+
+    public override suspend fun writeFrom(buffer: NativeByteBuffer, count: Long): Long = owner
+        .use<Long>(3) { slot ->
+            owner.write(slot, "file write", owner.message("write"), buffer, count)
+        }
+
+    public override suspend fun metadata(): FileMetadata = owner
+        .control("file metadata", owner.message("fstat"))
+        .metadata()
+
+    public override suspend fun size(): Long = metadata().size
+    public override suspend fun position(): Long = owner
+        .control("file seek", owner.message("position"))
+        .word()
+        .toLong()
+
+    private suspend fun change(name: String, value: Long) {
+        if (value < 0L) throw IllegalArgumentException(Some("negative file offset"))
+        val data = owner.message(name)
+        data.word(value.toULong())
+        owner.control("file " + name, data)
+    }
+
+    public override suspend fun seek(position: Long) {
+        change("seek", position)
+    }
+    public override suspend fun truncate(size: Long) {
+        change("truncate", size)
+    }
+    public override suspend fun syncData() {
+        owner.control("file sync", owner.message("syncData"))
+    }
+    public override suspend fun syncAll() {
+        owner.control("file sync", owner.message("syncAll"))
+    }
+    public override suspend fun flush() {
+        owner.use<Unit>(3) { _ -> Unit }
+    }
+    public override suspend fun close() {
+        owner.close()
+    }
+}
+
+internal class Directory(private val owner: Owner, private val path: Path) : AsyncDirectoryEntries {
+    private var exhausted = false
+    public override suspend fun next(): DirectoryEntry? {
+        owner.loop.requireJob()
+        if (!exhausted) {
+            val input = owner.control("read directory", owner.message("next"))
+            if (input.word() != 0uL) {
+                val name = OsString.fromByteArray(input.bytes())
+                return Some(DirectoryEntry(name, path.resolve(Path.fromOsString(name))))
+            }
+            exhausted = true
+        }
+        owner.close()
+        return None
+    }
+    public override suspend fun close() {
+        owner.close()
+    }
+}

@@ -107,7 +107,8 @@ def _callback(spec, index):
     for name, t in zip(args, params, strict=True):
         lines.extend(_write(t, name))
     method = "awaitCall" if kind == "Suspend" else "call"
-    lines.append(f"val response = channel.{method}({index}, out)")
+    binding = "" if ret == ("Unit",) else "val response = "
+    lines.append(f"{binding}channel.{method}({index}, out)")
     lines.extend([_read(ret, "response"), "}"])
     return "\n".join(lines)
 
@@ -163,14 +164,21 @@ def _uses_collections(spec):
     )
 
 
-def write_cone(src, selected):
+def write_cone(src, selected, *, python_io=False):
     templates = Path(__file__).with_name("templates")
     files = ["values", "channel"]
     imports = ["package scoopy.bridge", ""]
     if any(f.io for f in selected):
-        files.extend(["io", "host"])
         imports.append("import scoop.asyncio.EventLoop")
-    if any(f.suspend and not f.io for f in selected):
+        if not python_io:
+            files.extend(["io", "host"])
+    if python_io:
+        for template in (templates / "python").glob("*.scoop"):
+            shutil.copyfile(template, src / template.name)
+        shutil.copyfile(templates / "python/terminal.c", src.parent / "terminal.c")
+        with (src.parent / "Cone.toml").open("a", encoding="utf-8") as manifest:
+            manifest.write('[[native.sources]]\npath = "terminal.c"\n')
+    if python_io or any(f.suspend and not f.io for f in selected):
         files.append("executor")
     if any(_uses_collections(t) for f in selected for t in (f.result, *(p.spec for p in f.params))):
         files.append("collections")
@@ -187,7 +195,9 @@ def write_cone(src, selected):
         body.append(_function(f, i, aliases[f.path]))
         call = f"wrap{i}(input, channel)"
         expr = f"launchCall(channel) {{ {call} }}" if f.suspend else f"channel.finish(0, {call})"
-        if f.io:
+        if python_io and f.suspend:
+            expr = f"launchPython(channel) {{ loop -> context(loop) {{ {call} }} }}"
+        elif f.io:
             expr = f"launchIo(channel) {{ loop -> context(loop) {{ {call} }} }}"
         cases.append(f"case {i} -> {expr}")
     body.extend(
@@ -210,7 +220,7 @@ public fun start(index: Int, pointer: Ptr<Byte>, size: Long, output: Output, req
     (src / "bridge.scoop").write_text("\n".join(imports + [""] + body) + "\n", encoding="utf-8")
 
 
-def write_python(package, library, runtime, selected):
+def write_python(package, library, runtime, selected, *, python_io=False):
     imports = [
         "from __future__ import annotations",
         "from collections import deque",
@@ -223,7 +233,10 @@ def write_python(package, library, runtime, selected):
         f"__all__ = {[f.name for f in selected]!r}",
     ]
     stubs = [*imports, "class ScoopError(RuntimeError): ..."]
-    if any(f.io for f in selected):
+    if python_io:
+        for name in ("_asyncio.py", "_descriptors.py", "_files.py"):
+            shutil.copyfile(Path(__file__).with_name(name), package / name)
+    elif any(f.io for f in selected):
         shutil.copyfile(Path(__file__).with_name("_host.py"), package / "_host.py")
         code.extend(
             [

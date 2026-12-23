@@ -23,8 +23,9 @@ def build_package(config: dict, root: Path, stage: Path) -> tuple[Path, str]:
         exports = declarations(header, config.get("exports"))
         generate(package, library.name, runtime, exports)
     else:
-        check_bridge(header, host=any(f.io for f in selected))
-        write_python(package, library.name, runtime, selected)
+        python_io = config.get("io") == "python"
+        check_bridge(header, host=not python_io and any(f.io for f in selected))
+        write_python(package, library.name, runtime, selected, python_io=python_io)
     shutil.copyfile(Path(__file__).with_name("_loader.py"), package / "_loader.py")
     # Official sysroots keep the runtime index under lib/<target>/runtime.
     notices = Path(record["runtime_index"]).parents[3] / "share/licenses/Scoop"

@@ -11,7 +11,7 @@ from ._wire import Reader, decode, encode, word
 
 _OUTPUT = ct.CFUNCTYPE(None, ct.c_int32, ct.c_void_p, ct.c_int64)
 _REQUEST = ct.CFUNCTYPE(None, ct.c_int32, ct.c_int32, ct.c_uint64, ct.c_void_p, ct.c_int64)
-_WORK, _BLOCKING, _ROOT, _CALL, _AWAIT, _CANCEL, _WATCH, _REMOVE = range(8)
+_WORK, _BLOCKING, _ROOT, _CALL, _AWAIT, _CANCEL, _WATCH, _REMOVE, _IO, _STOP_IO = range(10)
 _MISSING = object()
 # A registered Scoop task can submit blocking work during asyncio shutdown.
 _WORKERS = ThreadPoolExecutor(thread_name_prefix="scoopy")
@@ -47,6 +47,7 @@ class _Call:
         self.callbacks = {}
         self.errors = {}
         self.pending = {}
+        self.io = None
         self.workers = set()
         self.root = None
         self.descriptor = None
@@ -144,8 +145,18 @@ class _Call:
                 self._error(token, exc)
             else:
                 self._resume(token, 0, payload)
+        elif kind == _IO:
+            submitted = self.loop.time()
+            self.loop.call_soon_threadsafe(self._start_io, token, data, submitted)
         else:
             self.loop.call_soon_threadsafe(self._dispatch, kind, index, token, data)
+
+    def _start_io(self, token, data, submitted):
+        if self.io is None:
+            from ._asyncio import Session
+
+            self.io = Session(self.loop, self._resume, self._error, _WORKERS)
+        self.io.start(token, data, submitted)
 
     def _ready(self):
         if self.drive is not None:
@@ -155,6 +166,9 @@ class _Call:
     def _dispatch(self, kind, index, token, data):
         if kind == _WORK:
             self._resume(token)
+        elif kind == _STOP_IO:
+            if self.io is not None:
+                self.io.cancel(token)
         elif kind == _BLOCKING:
             worker = self.loop.run_in_executor(_WORKERS, copy_context().run, self._resume, token)
             self.workers.add(worker)
@@ -202,6 +216,7 @@ class _Call:
         # The foreign function pointers hold bound methods. Break the cycle
         # only after native completion and after all callback replies.
         self.output = self.request = None
+        self.io = None
         self.callbacks.clear()
         self.errors.clear()
 
@@ -226,6 +241,8 @@ class _Call:
             if self.root is not None:
                 self._resume(self.root)
                 self.root = None
+            if self.io is not None:
+                self.io.stop_timers()
             # A Scoop child may have stopped waiting independently. Its ticket
             # still has to be consumed before releasing Python's callbacks.
             if self.pending or self.workers:
