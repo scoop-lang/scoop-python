@@ -31,9 +31,9 @@ io = "python"
 
 | 桌面服务 | Python 侧做法 | 必须保持的语义 |
 | --- | --- | --- |
-| `executor`、`sleep`、`schedule` | 同一执行器，使用 `loop.time()` 和 `call_at` | 拒绝负时长，零时长也排队。按相对时差换算，触发时复核截止时间。 |
+| `executor`、`sleep`、`schedule` | 同一执行器，按 `time.monotonic_ns()` 计算截止时间，使用宿主循环的 `call_at` 排队 | 拒绝负时长，零时长也排队。唤醒后复核截止时间，提前唤醒时重新排队。 |
 | `resolve` | `loop.getaddrinfo` | 按解析器原序返回，保留地址族、端口、IPv6 scope id、DNS 错误域和 EAI_SYSTEM 的系统错误码。 |
-| `connectTcp(address)`、`listenTcp` | 非阻塞 socket，`sock_connect`、`sock_accept`，就绪后单次 `recv` 或 `send` | 读写可独立进行，支持短读、短写、EOF、半关闭。可写通知后仍可能需要再次等待。 |
+| `connectTcp(address)`、`listenTcp` | 非阻塞 socket，带作用域的 IPv6 地址直接调用 `connect`，其余使用 `sock_connect`。接受连接使用 `sock_accept` | 保留接口编号。读写可独立进行，支持短读、短写、EOF、半关闭。可写通知后仍可能需要再次等待。 |
 | `connectTcp(host, port, options)` | 继承 [EventLoop 默认方法](TCP-CONNECT.md)，只把解析、按地址连接和相对等待交给 Python | 保留双栈竞速、超时、并发上限、追踪和失败列表。 |
 | `bindUdp` | `sendto` 和能返回截断标志的 `recvmsg` | 每次处理一份报文，保留来源、截断标志和零长度报文。 |
 | `openFile`、`metadata`、`openDirectory` | 在线程池运行 `os.open`、`stat`、`scandir` 等操作 | 还原打开选项、权限、文件位置、截断、同步数据和元数据、目录游标及关闭。 |
@@ -42,7 +42,11 @@ io = "python"
 
 `schedule` 是同步方法。它先登记可撤销的 Scoop 状态并返回 `Disposable`，Python 再安装计时器。若撤销或当前 Job 取消先发生，即使安装消息迟到也不能发送通知。到期与撤销只选一次。选中时在 owner 线程、无调用者 Context 的普通入口中执行 completion，成功传 `None`，失败传计时器异常。通知函数抛出的异常会取消对应的 Scoop 任务树，清理结束后传回 Python。`sleep` 则恢复原来的挂起上下文。
 
-Python 端使用 [asyncio 循环的网络及 fd 接口](https://docs.python.org/3/library/asyncio-eventloop.html#watching-file-descriptors)。写一次与写完全部是两个不同的操作，不能用 `sock_sendall` 代替 `writeFrom`。正长度的流读取返回零表示 EOF。遇到 `BlockingIOError` 就重新等待。使用读写监听时会报告宿主循环的注册错误。路径通过 `OsString` 保留原始字节，保留操作名、错误域和错误码构造 `PlatformException`。
+计时器和 TTY 读超时都从提交请求时开始计时。只在登记回调时把剩余时间换算到 `loop.time()`。uvloop 的时钟以毫秒为单位，短延迟可能被舍入为零。首次登记保留原始精度，提前唤醒后重试的延迟至少为 1 ms，避免反复立即唤醒。撤销操作会取消最新登记的回调。
+
+Python 端使用 [asyncio 循环的网络及 fd 接口](https://docs.python.org/3/library/asyncio-eventloop.html#watching-file-descriptors)。有些循环会在 `sock_connect` 内部重新解析数字地址，丢失 IPv6 接口编号。对于非零 scope id，适配器把完整的四元组交给非阻塞 socket。连接进行中时由宿主循环等待可写，再读取 `SO_ERROR` 判断是否成功。
+
+写一次与写完全部是两个不同的操作，不能用 `sock_sendall` 代替 `writeFrom`。正长度的流读取返回零表示 EOF。遇到 `BlockingIOError` 就重新等待。使用读写监听时会报告宿主循环的注册错误。路径通过 `OsString` 保留原始字节，保留操作名、错误域和错误码构造 `PlatformException`。
 
 ## 取消时的借用和资源归属
 

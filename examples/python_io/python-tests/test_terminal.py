@@ -11,8 +11,10 @@ import python_io as lib
 
 
 class TerminalTest(unittest.TestCase):
+    backend = asyncio
+
     def test_child_io_resize_exit_and_cancel_wait(self):
-        output = asyncio.run(asyncio.wait_for(lib.child(), 10))
+        output = self.backend.run(asyncio.wait_for(lib.child(), 10))
         self.assertIn(b"21 59", output)
         self.assertIn(b"done", output)
 
@@ -21,7 +23,10 @@ class TerminalTest(unittest.TestCase):
         try:
             termios.tcsetwinsize(slave, (24, 80))
             before = termios.tcgetattr(slave)
-            code = "import asyncio, python_io; print(asyncio.run(python_io.terminal()))"
+            code = (
+                f"import {self.backend.__name__} as backend, python_io\n"
+                "print(backend.run(python_io.terminal()))"
+            )
             with subprocess.Popen(
                 [sys.executable, "-c", code],
                 stdin=slave,

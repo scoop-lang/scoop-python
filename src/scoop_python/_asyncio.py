@@ -20,13 +20,13 @@ class Session:
         self.resources = {}
         self.next_id = 1
 
-    def start(self, token, data, submitted):
+    def start(self, token, data, submitted_ns):
         try:
             args = Reader(data)
             name = args.read(("String",))
             if name == "timer":
-                when = deadline(args, submitted)
-                self.timers[token] = call_at(self.loop, when, lambda: self._elapsed(token))
+                when_ns = deadline(args, submitted_ns)
+                self.timers[token] = call_at(self.loop, when_ns, lambda: self._elapsed(token))
             elif name == "resolve":
                 # getaddrinfo may already be on the default executor. Wait for it
                 # to finish before retiring the Scoop request.
@@ -34,7 +34,7 @@ class Session:
             elif name in {"connect", "listen", "udp"}:
                 self._task(token, open_socket(self.loop, name, args))
             elif name in {"tty", "pty", "fdWrite", "child"}:
-                self._task(token, terminal(name, args, submitted))
+                self._task(token, terminal(name, args, submitted_ns))
             elif name in PATH_OPS:
                 self._submit(token, path_op, name, args)
             elif name in {"close", "abandon"}:

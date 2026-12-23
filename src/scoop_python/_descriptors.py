@@ -6,29 +6,33 @@ import os
 import select
 import socket
 import sys
+import time
 from contextlib import closing
 
 from ._wire import blob, word
 
 
-def deadline(args, start):
-    return start + args.word() + args.word() / 1_000_000_000
+def deadline(args, start_ns):
+    return start_ns + args.word() * 1_000_000_000 + args.word()
 
 
-def call_at(loop, when, ready):
-    # A timer handle may be selected one clock resolution early.
+def call_at(loop, when_ns, ready):
+    # Keep the absolute deadline separate from the host loop's clock.
+    # A coarse clock can round a short delay to an immediate callback.
     def fire():
         nonlocal handle
-        if loop.time() < when:
-            handle = loop.call_at(when, fire)
+        remaining_ns = when_ns - time.monotonic_ns()
+        if remaining_ns > 0:
+            handle = loop.call_at(loop.time() + max(0.001, remaining_ns / 1e9), fire)
         else:
             ready()
 
-    handle = loop.call_at(when, fire)
+    delay = max(0, when_ns - time.monotonic_ns()) / 1e9
+    handle = loop.call_at(loop.time() + delay, fire)
     return lambda: handle.cancel()
 
 
-async def _ready(*fds, write=False, until=None):
+async def _ready(*fds, write=False, until_ns=None):
     loop = asyncio.get_running_loop()
     wake = loop.create_future()
 
@@ -44,8 +48,8 @@ async def _ready(*fds, write=False, until=None):
         for fd in fds:
             add(fd, select_fd, fd)
             registered.append(fd)
-        if until is not None:
-            stop = call_at(loop, until, lambda: select_fd(None))
+        if until_ns is not None:
+            stop = call_at(loop, until_ns, lambda: select_fd(None))
         return await wake
     finally:
         if stop is not None:
@@ -96,6 +100,21 @@ async def resolve(loop, args):
     return word(len(results)) + b"".join(_endpoint(row[4]) for row in results)
 
 
+async def _connect(loop, sock, address):
+    if sock.family != socket.AF_INET6 or not address[3]:
+        await loop.sock_connect(sock, address)
+        return
+
+    # Some loops resolve address[:2] again and drop the IPv6 interface.
+    try:
+        sock.connect(address)
+    except (BlockingIOError, InterruptedError):
+        await _ready(sock.fileno(), write=True)
+        error = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+        if error:
+            raise OSError(error, os.strerror(error)) from None
+
+
 async def open_socket(loop, name, args):
     family, address = _address(args)
     sock = socket.socket(family, socket.SOCK_DGRAM if name == "udp" else socket.SOCK_STREAM)
@@ -104,7 +123,7 @@ async def open_socket(loop, name, args):
         if hasattr(socket, "SO_NOSIGPIPE") and name != "udp":
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_NOSIGPIPE, 1)
         if name == "connect":
-            await loop.sock_connect(sock, address)
+            await _connect(loop, sock, address)
         else:
             if args.word():
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -191,7 +210,7 @@ async def _child_exit(pid):
     return b""
 
 
-async def terminal(name, args, submitted):
+async def terminal(name, args, submitted_ns):
     fd = args.word()
     if name == "child":
         return await _child_exit(fd)
@@ -207,7 +226,7 @@ async def terminal(name, args, submitted):
                 raise
             return blob(b"")
     resize = args.word()
-    until = deadline(args, submitted) if args.word() else None
+    until_ns = deadline(args, submitted_ns) if args.word() else None
     ended = args.word()
     n = min(args.word(), 1 << 20)
     if ended:
@@ -221,9 +240,9 @@ async def terminal(name, args, submitted):
         try:
             return blob(os.read(fd, n)) + word(0)
         except BlockingIOError:
-            if until is not None and asyncio.get_running_loop().time() >= until:
+            if until_ns is not None and time.monotonic_ns() >= until_ns:
                 return blob(b"") + word(1)
-            chosen = await _ready(resize, fd, until=until)
+            chosen = await _ready(resize, fd, until_ns=until_ns)
             if chosen is None:
                 return blob(b"") + word(1)
             if chosen == resize:

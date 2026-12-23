@@ -3,6 +3,7 @@
 import asyncio
 import ctypes as ct
 import inspect
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 
@@ -146,17 +147,17 @@ class _Call:
             else:
                 self._resume(token, 0, payload)
         elif kind == _IO:
-            submitted = self.loop.time()
-            self.loop.call_soon_threadsafe(self._start_io, token, data, submitted)
+            submitted_ns = time.monotonic_ns()
+            self.loop.call_soon_threadsafe(self._start_io, token, data, submitted_ns)
         else:
             self.loop.call_soon_threadsafe(self._dispatch, kind, index, token, data)
 
-    def _start_io(self, token, data, submitted):
+    def _start_io(self, token, data, submitted_ns):
         if self.io is None:
             from ._asyncio import Session
 
             self.io = Session(self.loop, self._resume, self._error, _WORKERS)
-        self.io.start(token, data, submitted)
+        self.io.start(token, data, submitted_ns)
 
     def _ready(self):
         if self.drive is not None:

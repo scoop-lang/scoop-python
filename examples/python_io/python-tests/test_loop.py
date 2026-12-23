@@ -1,11 +1,27 @@
 import asyncio
 import errno
 import socket
+import sys
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
 import python_io as lib
+
+
+def localhost(loop, family, address):
+    resolve = loop.getaddrinfo
+
+    async def lookup(host, port, *args, **kwargs):
+        # A loop may resolve numeric endpoints inside sock_connect.
+        if host != b"localhost":
+            return await resolve(host, port, *args, **kwargs)
+        if kwargs["family"] != family:
+            return []
+        return [(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", address)]
+
+    return patch.object(loop, "getaddrinfo", side_effect=lookup)
 
 
 class PythonLoopTest(unittest.IsolatedAsyncioTestCase):
@@ -19,6 +35,15 @@ class PythonLoopTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await lib.implicit())
             self.assertTrue(await lib.timers())
             self.assertTrue(schedule.called)
+
+    async def test_sleep_respects_the_requested_duration(self):
+        async def finished(millis):
+            self.assertGreaterEqual(time.monotonic_ns() - start, millis * 1_000_000)
+            return millis
+
+        for millis in (1, 5):
+            start = time.monotonic_ns()
+            self.assertEqual(await lib.delayed(millis, millis, finished), millis)
 
     async def test_notification_failure_cancels_root_and_is_reported(self):
         with self.assertRaisesRegex(lib.ScoopError, "notification failed"):
@@ -58,23 +83,46 @@ class PythonLoopTest(unittest.IsolatedAsyncioTestCase):
                 await writer.wait_closed()
                 closed.set()
 
-        async def lookup(host, port, *, family, type):
-            self.assertEqual(host, b"localhost")
-            self.assertEqual(type, socket.SOCK_STREAM)
-            if family == socket.AF_INET:
-                return [(family, type, 6, "", ("127.0.0.1", port))]
-            return []
-
         server = await asyncio.start_server(serve, "127.0.0.1", 0)
         async with server, asyncio.timeout(5):
+            address = server.sockets[0].getsockname()
             with (
-                patch.object(loop, "getaddrinfo", side_effect=lookup) as dns,
+                localhost(loop, socket.AF_INET, address) as dns,
                 patch.object(loop, "sock_connect", wraps=loop.sock_connect) as connect,
             ):
-                self.assertTrue(await lib.connectLocal(server.sockets[0].getsockname()[1]))
-                self.assertTrue(dns.await_count)
+                port = address[1]
+                self.assertTrue(await lib.connectLocal(port))
+                dns.assert_any_await(
+                    b"localhost", port, family=socket.AF_INET, type=socket.SOCK_STREAM
+                )
                 connect.assert_awaited_once()
                 await closed.wait()
+
+    async def test_scoped_ipv6_connect_keeps_interface(self):
+        loop = asyncio.get_running_loop()
+        scope = socket.if_nametoindex("lo0" if sys.platform == "darwin" else "lo")
+        connect = socket.socket.connect
+        attempts = []
+
+        def record(sock, address):
+            attempts.append(address)
+            return connect(sock, address)
+
+        async with asyncio.timeout(5):
+            with socket.socket(socket.AF_INET6) as listener:
+                listener.bind(("::1", 0))
+                listener.listen()
+                port = listener.getsockname()[1]
+                address = ("::1", port, 0, scope)
+                with (
+                    localhost(loop, socket.AF_INET6, address),
+                    patch.object(socket.socket, "connect", record),
+                ):
+                    self.assertTrue(await lib.connectLocal(port))
+                    listener.close()
+                    with self.assertRaises(lib.ScoopError):
+                        await lib.connectLocal(port)
+                self.assertEqual(attempts, [address, address])
 
     async def test_address_family_scope_and_error_domain(self):
         loop = asyncio.get_running_loop()

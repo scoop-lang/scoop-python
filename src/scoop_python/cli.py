@@ -156,7 +156,7 @@ def _environment(root, explicit):
     raise ValueError("activate a virtual environment or specify --python")
 
 
-def _install(wheel, python):
+def _install(wheel, python, *, requirements=None):
     if shutil.which("uv"):
         command = [
             "uv",
@@ -169,6 +169,8 @@ def _install(wheel, python):
         ]
     else:
         command = [python, "-m", "pip", "install", "--force-reinstall"]
+    if requirements is not None:
+        command.extend(["-r", requirements])
     subprocess.run([*command, wheel], check=True)
 
 
@@ -183,8 +185,9 @@ def _test(root, config, options, tmp):
     env = tmp / "env"
     subprocess.run([options.python or sys.executable, "-m", "venv", env], check=True)
     python = env / "bin/python"
-    _install(wheel, python)
     tests = root / "python-tests"
+    requirements = tests / "requirements.txt"
+    _install(wheel, python, requirements=requirements if requirements.is_file() else None)
     if tests.is_dir():
         command = ["-m", "unittest", "discover", "-s", tests]
     else:

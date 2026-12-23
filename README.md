@@ -83,6 +83,8 @@ exports = [
 | `scoopy sdist [PATH] [-o DIR]` | 通过 Hatchling 打包源码 |
 | `scoopy publish [PATH] --dry-run` | 先生成 sdist，从该源码包构建 wheel，验证导入并列出两个文件。去掉 `--dry-run` 才会用 Twine 上传，需安装 `scoop-python[publish]` |
 
+若项目有 `python-tests/requirements.txt`，`scoopy test` 会把其中的依赖和 wheel 一同装入临时测试环境。测试依赖不会写入 wheel 的运行时依赖。
+
 Linux 的 `scoopy build --manylinux auto` 和 `scoopy publish` 使用 [auditwheel](https://pypi.org/project/auditwheel/) 生成 manylinux 标签，需在构建机上安装 `patchelf`。可用 `--manylinux manylinux_2_28_x86_64` 指定部署要求。系统符号版本过新时请在兼容的构建环境重新编译。
 
 ## 可运行的例子
@@ -99,7 +101,7 @@ python -m unittest discover -s tests
 
 - [基础类型、容器、重载和回调](examples/values/) 覆盖边界值、并发、嵌套、异常和双向取消。纯挂起调用由 Python 调度 Scoop 任务树。
 - [原生 I/O](examples/io/) 通过 `context(loop: EventLoop)` 自动接入 Scoop 事件循环。Python 保持主循环，Scoop 负责原生定时器、DNS 和 TCP。需要支持 `add_reader` 的 Python 事件循环。
-- [Python I/O](examples/python_io/) 由调用方的 asyncio 循环实现桌面 `EventLoop`。示例包含 TCP、UDP、文件、TTY 和 PTY。
+- [Python I/O](examples/python_io/) 由调用方的 asyncio 循环实现桌面 `EventLoop`。`scoopy test` 在标准 asyncio 和 uvloop 上分别运行计时器、DNS、TCP、UDP、文件、TTY 和 PTY 测试。
 - [直接绑定 C 导出](examples/calc/) 和[监听 selector 的探针](examples/selector/) 展示已有动态库的打包方式。
 
 ### 用 Python asyncio 实现 Scoop EventLoop
@@ -117,6 +119,8 @@ async def lookup(value):
 
 assert asyncio.run(python_io.delayed(40, 1, lookup)) == 42
 ```
+
+使用 uvloop 时，安装并导入 `uvloop`，把入口换成 `uvloop.run(python_io.delayed(40, 1, lookup))` 即可。已有事件循环的应用直接 `await python_io.delayed(40, 1, lookup)`。两种循环共用同一个 wheel。
 
 ### 用 Scoop 驱动 Python async
 
